@@ -1,7 +1,7 @@
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import type { NestNodeApplication } from '@nestjs/platform-node';
 import { LoggerModule } from 'nestjs-pino';
-import type { INestApplication } from '@nestjs/common';
 import { unwrapTenantTransaction, withTenant, type LedgerDatabase } from '@ledger/database/storage';
 import { KYSELY_DB } from '../core/database/database.constant.js';
 import {
@@ -22,6 +22,7 @@ import { LedgerAlreadyExistsError } from './domain/errors/ledger-already-exists.
 import { LedgerNotFoundError } from './domain/errors/ledger-not-found.error.js';
 import { Uuidv7IdGenerator } from '../ids/infrastructure/adapters/uuidv7-id-generator.adapter.js';
 import { LedgersModule } from './ledgers.module.js';
+import { configureNodeApp, createNodeAdapter } from '../core/http/node-http.config.js';
 
 // Every test uses new organization ids, so tests never see each other's rows
 // and nothing has to be cleaned up (the append-only tables cannot be cleaned anyway).
@@ -29,7 +30,7 @@ const newOrganizationId = () => new Uuidv7IdGenerator().next();
 
 async function buildApp(
   customize?: (builder: ReturnType<typeof Test.createTestingModule>) => void,
-): Promise<INestApplication> {
+): Promise<NestNodeApplication> {
   const builder = Test.createTestingModule({
     imports: [
       ConfigModule.forRoot({
@@ -43,13 +44,16 @@ async function buildApp(
     ],
   });
   customize?.(builder);
-  const app = (await builder.compile()).createNestApplication();
+  const app = (await builder.compile()).createNestApplication<NestNodeApplication>(
+    createNodeAdapter(),
+  );
+  configureNodeApp(app);
   await app.init();
   return app;
 }
 
 describe('LedgersModule (real database)', () => {
-  let app: INestApplication;
+  let app: NestNodeApplication;
   let db: LedgerDatabase;
   let createLedger: CreateLedgerUseCase;
   let getLedger: GetLedgerUseCase;
@@ -649,7 +653,7 @@ describe('LedgersModule (real database)', () => {
   });
 
   describe('when a step fails after the ledger row was written', () => {
-    let failingApp: INestApplication;
+    let failingApp: NestNodeApplication;
 
     beforeAll(async () => {
       failingApp = await buildApp((builder) => {

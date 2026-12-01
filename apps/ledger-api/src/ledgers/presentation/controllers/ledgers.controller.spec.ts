@@ -1,10 +1,9 @@
 import { InvalidMetadataError, Metadata, MetadataLimitExceededError } from '@ledger/domain';
 import { randomUUIDv7 } from 'node:crypto';
-import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import type { NestNodeApplication } from '@nestjs/platform-node';
 import { LoggerModule } from 'nestjs-pino';
 import request from 'supertest';
-import type { App } from 'supertest/types.js';
 import { ErrorsModule } from '../../../core/errors/errors.module.js';
 import { ORGANIZATION_ID_HEADER } from '../../../core/tenant/tenant.guard.js';
 import { ValidationModule } from '../../../core/validation/validation.module.js';
@@ -21,6 +20,7 @@ import { LedgerNotFoundError } from '../../domain/errors/ledger-not-found.error.
 import { Ledger } from '../../domain/entities/ledger.entity.js';
 import { encodeLedgerCursor } from '../dto/ledger-page-cursor.dto.js';
 import { LedgersController } from './ledgers.controller.js';
+import { configureNodeApp, createNodeAdapter } from '../../../core/http/node-http.config.js';
 
 // These tests start a real Nest app with the real guard, validation pipe and
 // error filters. Only the use cases are fake, so no database is needed.
@@ -32,7 +32,7 @@ describe('LedgersController', () => {
   const executeDeleteMetadata = vi.fn<DeleteLedgerMetadataUseCase['execute']>();
   const executeDeleteLedger = vi.fn<DeleteLedgerUseCase['execute']>();
   const organizationId = randomUUIDv7();
-  let app: INestApplication<App>;
+  let app: NestNodeApplication;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -51,7 +51,8 @@ describe('LedgersController', () => {
         { provide: DeleteLedgerUseCase, useValue: { execute: executeDeleteLedger } },
       ],
     }).compile();
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication<NestNodeApplication>(createNodeAdapter());
+    configureNodeApp(app);
     await app.init();
   });
 

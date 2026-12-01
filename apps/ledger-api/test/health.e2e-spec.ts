@@ -1,15 +1,16 @@
 import { Test } from '@nestjs/testing';
-import type { INestApplication } from '@nestjs/common';
+import type { NestNodeApplication } from '@nestjs/platform-node';
 import request from 'supertest';
-import type { App } from 'supertest/types.js';
 import { AppModule } from '../src/app.module.js';
+import { configureNodeApp, createNodeAdapter } from '../src/core/http/node-http.config.js';
 
 describe('GET /health (e2e)', () => {
-  let app: INestApplication<App>;
+  let app: NestNodeApplication;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication<NestNodeApplication>(createNodeAdapter());
+    configureNodeApp(app);
     await app.init();
   });
 

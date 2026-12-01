@@ -12,7 +12,7 @@ import {
   UseFilters,
   UseGuards,
 } from '@nestjs/common';
-import type { Response } from 'express';
+import type { ServerResponse } from 'node:http';
 import { AccountExceptionFilter } from '../../../accounts/presentation/filters/account-exception.filter.js';
 import { OrganizationId } from '../../../core/tenant/organization-id.decorator.js';
 import { TenantGuard } from '../../../core/tenant/tenant.guard.js';
@@ -140,7 +140,7 @@ export class TransactionsController {
     @Param('ledgerName', { schema: ledgerNameSchema }) ledgerName: string,
     @IdempotencyKey() idempotencyKey: string | undefined,
     @Body({ schema: createTransactionSchema }) body: CreateTransactionDto,
-    @Res({ passthrough: true }) response: Response,
+    @Res({ passthrough: true }) response: ServerResponse,
   ): Promise<TransactionResponseDto> {
     const { transaction, replayed } = await this.createTransaction.execute({
       organizationId,
@@ -152,7 +152,10 @@ export class TransactionsController {
     });
     // The ledger name passed the name pattern, and the id is made by the ledger,
     // so both are safe in a URL.
-    response.location(`/${LEDGERS_PATH}/${ledgerName}/${TRANSACTIONS_PATH}/${transaction.id}`);
+    response.setHeader(
+      'Location',
+      `/${LEDGERS_PATH}/${ledgerName}/${TRANSACTIONS_PATH}/${transaction.id}`,
+    );
     if (replayed) {
       response.setHeader(IDEMPOTENT_REPLAYED_HEADER, 'true');
     }
@@ -265,7 +268,7 @@ export class TransactionsController {
     @Param('transactionId', { schema: transactionIdSchema }) transactionId: string,
     @IdempotencyKey() idempotencyKey: string | undefined,
     @Body({ schema: revertTransactionSchema }) body: RevertTransactionDto,
-    @Res({ passthrough: true }) response: Response,
+    @Res({ passthrough: true }) response: ServerResponse,
   ): Promise<TransactionResponseDto> {
     const { transaction, replayed } = await this.revertTransaction.execute({
       organizationId,
@@ -275,7 +278,10 @@ export class TransactionsController {
       idempotencyKey,
     });
     // The location is the NEW transaction, not the one in the URL.
-    response.location(`/${LEDGERS_PATH}/${ledgerName}/${TRANSACTIONS_PATH}/${transaction.id}`);
+    response.setHeader(
+      'Location',
+      `/${LEDGERS_PATH}/${ledgerName}/${TRANSACTIONS_PATH}/${transaction.id}`,
+    );
     if (replayed) {
       response.setHeader(IDEMPOTENT_REPLAYED_HEADER, 'true');
     }

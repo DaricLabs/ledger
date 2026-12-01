@@ -1,6 +1,6 @@
+import type { IncomingMessage } from 'node:http';
 import { createParamDecorator } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
-import type { Request } from 'express';
 import { ValidationFailedException } from '../../../core/errors/validation-failed.exception.js';
 import { IDEMPOTENCY_KEY_HEADER } from '../constants/idempotency-header.constant.js';
 import { idempotencyKeySchema } from '../dto/idempotency-key.dto.js';
@@ -25,7 +25,7 @@ const HEADER_NAME = 'Idempotency-Key';
  */
 export const IdempotencyKey = createParamDecorator(
   (_data: unknown, context: ExecutionContext): string | undefined => {
-    const { headers } = context.switchToHttp().getRequest<Request>();
+    const { headers } = context.switchToHttp().getRequest<IncomingMessage>();
     const value = headers[IDEMPOTENCY_KEY_HEADER];
     if (value === undefined) {
       return undefined;

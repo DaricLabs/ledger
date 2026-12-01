@@ -1,7 +1,7 @@
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import type { NestNodeApplication } from '@nestjs/platform-node';
 import { LoggerModule } from 'nestjs-pino';
-import type { INestApplication } from '@nestjs/common';
 import { MetadataLimitExceededError } from '@ledger/domain';
 import { unwrapTenantTransaction, withTenant, type LedgerDatabase } from '@ledger/database/storage';
 import { KYSELY_DB } from '../core/database/database.constant.js';
@@ -23,13 +23,14 @@ import { TransactionAlreadyRevertedError } from './domain/errors/transaction-alr
 import { TransactionNotFoundError } from './domain/errors/transaction-not-found.error.js';
 import { TransactionReferenceAlreadyExistsError } from './domain/errors/transaction-reference-already-exists.error.js';
 import { TransactionsModule } from './transactions.module.js';
+import { configureNodeApp, createNodeAdapter } from '../core/http/node-http.config.js';
 
 // Every test uses new organization ids, so tests never see each other's rows
 // and nothing has to be cleaned up (the append-only tables cannot be cleaned anyway).
 const newOrganizationId = () => new Uuidv7IdGenerator().next();
 
 describe('TransactionsModule (real database)', () => {
-  let app: INestApplication;
+  let app: NestNodeApplication;
   let db: LedgerDatabase;
   let createLedger: CreateLedgerUseCase;
   let createTransaction: CreateTransactionUseCase;
@@ -52,7 +53,8 @@ describe('TransactionsModule (real database)', () => {
         TransactionsModule,
       ],
     }).compile();
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication<NestNodeApplication>(createNodeAdapter());
+    configureNodeApp(app);
     await app.init();
     db = app.get<LedgerDatabase>(KYSELY_DB);
     createLedger = app.get(CreateLedgerUseCase);

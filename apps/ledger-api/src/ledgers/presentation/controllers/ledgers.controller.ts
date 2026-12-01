@@ -12,7 +12,7 @@ import {
   UseFilters,
   UseGuards,
 } from '@nestjs/common';
-import type { Response } from 'express';
+import type { ServerResponse } from 'node:http';
 import { OrganizationId } from '../../../core/tenant/organization-id.decorator.js';
 import { TenantGuard } from '../../../core/tenant/tenant.guard.js';
 import { CreateLedgerUseCase } from '../../application/use-cases/create-ledger.use-case.js';
@@ -73,7 +73,7 @@ export class LedgersController {
   async create(
     @OrganizationId() organizationId: string,
     @Body({ schema: createLedgerSchema }) body: CreateLedgerDto,
-    @Res({ passthrough: true }) response: Response,
+    @Res({ passthrough: true }) response: ServerResponse,
   ): Promise<LedgerResponseDto> {
     const ledger = await this.createLedger.execute({
       organizationId,
@@ -81,7 +81,7 @@ export class LedgersController {
       metadata: body.metadata,
     });
     // The name is safe in a URL: it passed the name pattern.
-    response.location(`/${LEDGERS_PATH}/${ledger.name}`);
+    response.setHeader('Location', `/${LEDGERS_PATH}/${ledger.name}`);
     return toLedgerResponseDto(ledger);
   }
 

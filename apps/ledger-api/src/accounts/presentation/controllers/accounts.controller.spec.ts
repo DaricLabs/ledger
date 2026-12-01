@@ -1,7 +1,8 @@
 import { randomUUIDv7 } from 'node:crypto';
-import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import type { NestNodeApplication } from '@nestjs/platform-node';
 import {
+  ACCOUNT_ADDRESS_MAX_LENGTH,
   AccountAddress,
   AssetCode,
   InvalidMetadataError,
@@ -11,7 +12,6 @@ import {
 } from '@ledger/domain';
 import { LoggerModule } from 'nestjs-pino';
 import request from 'supertest';
-import type { App } from 'supertest/types.js';
 import { ErrorsModule } from '../../../core/errors/errors.module.js';
 import { ORGANIZATION_ID_HEADER } from '../../../core/tenant/tenant.guard.js';
 import { ValidationModule } from '../../../core/validation/validation.module.js';
@@ -25,6 +25,7 @@ import { AccountNotFoundError } from '../../domain/errors/account-not-found.erro
 import { Account } from '../../domain/entities/account.entity.js';
 import { encodeAccountCursor } from '../dto/account-page-cursor.dto.js';
 import { AccountsController } from './accounts.controller.js';
+import { configureNodeApp, createNodeAdapter } from '../../../core/http/node-http.config.js';
 
 // These tests start a real Nest app with the real guard, validation pipe and
 // error filters. Only the use case is fake, so no database is needed.
@@ -34,7 +35,7 @@ describe('AccountsController', () => {
   const executeSave = vi.fn<SaveAccountMetadataUseCase['execute']>();
   const executeDelete = vi.fn<DeleteAccountMetadataUseCase['execute']>();
   const organizationId = randomUUIDv7();
-  let app: INestApplication<App>;
+  let app: NestNodeApplication;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -51,7 +52,8 @@ describe('AccountsController', () => {
         { provide: DeleteAccountMetadataUseCase, useValue: { execute: executeDelete } },
       ],
     }).compile();
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication<NestNodeApplication>(createNodeAdapter());
+    configureNodeApp(app);
     await app.init();
   });
 
@@ -230,6 +232,22 @@ describe('AccountsController', () => {
       await get('users%3A1').expect(200);
 
       expect(executeGet).toHaveBeenCalledWith(expect.objectContaining({ address: 'users:1' }));
+    });
+
+    // The adapter refuses a route parameter that is too long before our code runs
+    // (`414`). The limit must stay above the longest address, even with every
+    // colon written as `%3A`.
+    it.each([
+      ['with plain colons', (address: string) => address],
+      ['with every colon written as %3A', (address: string) => address.replaceAll(':', '%3A')],
+    ])('reads the longest address %s', async (_label, write) => {
+      const address = `${'a:'.repeat(127)}ab`;
+      expect(address).toHaveLength(ACCOUNT_ADDRESS_MAX_LENGTH);
+      executeGet.mockResolvedValue(stored());
+
+      await get(write(address)).expect(200);
+
+      expect(executeGet).toHaveBeenCalledWith(expect.objectContaining({ address }));
     });
   });
 

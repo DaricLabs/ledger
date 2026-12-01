@@ -1,10 +1,12 @@
 import { Writable } from 'node:stream';
-import { Controller, Get, UseGuards, type INestApplication } from '@nestjs/common';
+import { Controller, Get, UseGuards } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import type { NestNodeApplication } from '@nestjs/platform-node';
 import { LoggerModule } from 'nestjs-pino';
 import { buildLoggerParams } from '../logging/logger-params.config.js';
 import { OrganizationId } from './organization-id.decorator.js';
 import { ORGANIZATION_ID_HEADER, TenantGuard } from './tenant.guard.js';
+import { configureNodeApp, createNodeAdapter } from '../http/node-http.config.js';
 
 const ORG_ID = '0190a5d4-7b3c-7abc-8def-0123456789ab';
 const UUID_V4 = '3b241101-e2bb-4255-8caf-4136c566a962';
@@ -24,7 +26,7 @@ class ProbeController {
 }
 
 describe('tenant guard + @OrganizationId()', () => {
-  let app: INestApplication;
+  let app: NestNodeApplication;
   let baseUrl: string;
   const lines: { msg?: string; organization_id?: string }[] = [];
 
@@ -50,7 +52,8 @@ describe('tenant guard + @OrganizationId()', () => {
       ],
       controllers: [ProbeController],
     }).compile();
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication<NestNodeApplication>(createNodeAdapter());
+    configureNodeApp(app);
     app.useLogger(false); // turns off Nest's own logs (like the expected 500 error) for this test app
     await app.listen(0, '127.0.0.1');
     baseUrl = await app.getUrl();

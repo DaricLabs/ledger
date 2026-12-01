@@ -1,12 +1,12 @@
+import type { IncomingMessage } from 'node:http';
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import type { CanActivate, ExecutionContext } from '@nestjs/common';
-import type { Request } from 'express';
 import { PinoLogger } from 'nestjs-pino';
 import { z } from 'zod';
 
 /**
  * Name of the header that carries the organization id, in lowercase
- * (Express lowercases all incoming header names).
+ * (Node lowercases all incoming header names).
  *
  * The gateway sets it after it has authenticated the caller. ledger-api
  * trusts it, so the ledger must never be exposed to the public directly.
@@ -16,13 +16,13 @@ export const ORGANIZATION_ID_HEADER = 'x-organization-id';
 const organizationIdSchema = z.uuidv7();
 
 /**
- * Express request after `TenantGuard` has run.
+ * Request after `TenantGuard` has run.
  *
  * `organizationId` is set by the guard and nowhere else. It is `undefined`
  * on routes without the guard, so read it with `@OrganizationId()` and not
  * directly from the request.
  */
-export type TenantRequest = Request & { organizationId?: string };
+export type TenantRequest = IncomingMessage & { organizationId?: string };
 
 /**
  * Reads the organization id from the trusted `X-Organization-Id` header and
