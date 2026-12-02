@@ -1,8 +1,10 @@
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import type { NestNodeApplication } from '@nestjs/platform-node';
 import type { LedgerDatabase } from '@ledger/database/storage';
 import { KYSELY_DB } from './database.constant.js';
 import { DatabaseModule } from './database.module.js';
+import { configureNodeApp, createNodeAdapter } from '../http/node-http.config.js';
 
 const superuserUrl =
   process.env.TEST_LEDGER_SUPERUSER_DATABASE_URL ??
@@ -21,7 +23,8 @@ describe('DatabaseModule', () => {
     const moduleRef = await Test.createTestingModule({
       imports: [configFor(process.env.LEDGER_RUNTIME_DATABASE_URL!), DatabaseModule],
     }).compile();
-    const app = moduleRef.createNestApplication();
+    const app = moduleRef.createNestApplication<NestNodeApplication>(createNodeAdapter());
+    configureNodeApp(app);
     await app.init();
 
     const db = app.get<LedgerDatabase>(KYSELY_DB);
@@ -36,7 +39,8 @@ describe('DatabaseModule', () => {
     const moduleRef = await Test.createTestingModule({
       imports: [configFor(superuserUrl), DatabaseModule],
     }).compile();
-    const app = moduleRef.createNestApplication();
+    const app = moduleRef.createNestApplication<NestNodeApplication>(createNodeAdapter());
+    configureNodeApp(app);
 
     await expect(app.init()).rejects.toThrow('must not be a superuser');
   });

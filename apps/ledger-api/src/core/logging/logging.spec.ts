@@ -1,15 +1,11 @@
 import { Writable } from 'node:stream';
-import {
-  Controller,
-  Get,
-  Inject,
-  Logger as NestLogger,
-  type INestApplication,
-} from '@nestjs/common';
+import { Controller, Get, Inject, Logger as NestLogger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import type { NestNodeApplication } from '@nestjs/platform-node';
 import { Logger, LoggerModule, PinoLogger } from 'nestjs-pino';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildLoggerParams } from './logger-params.config.js';
+import { configureNodeApp, createNodeAdapter } from '../http/node-http.config.js';
 
 const ORG_ID = '0190a5d4-7b3c-7abc-8def-0123456789ab';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -43,7 +39,7 @@ class ProbeController {
 }
 
 describe('logging (real Nest app, real pino-http)', () => {
-  let app: INestApplication;
+  let app: NestNodeApplication;
   let baseUrl: string;
   const lines: LogLine[] = [];
 
@@ -69,7 +65,10 @@ describe('logging (real Nest app, real pino-http)', () => {
       ],
       controllers: [ProbeController],
     }).compile();
-    app = moduleRef.createNestApplication({ bufferLogs: true });
+    app = moduleRef.createNestApplication<NestNodeApplication>(createNodeAdapter(), {
+      bufferLogs: true,
+    });
+    configureNodeApp(app);
     app.useLogger(app.get(Logger));
     await app.listen(0, '127.0.0.1');
     baseUrl = await app.getUrl();

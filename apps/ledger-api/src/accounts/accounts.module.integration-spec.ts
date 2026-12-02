@@ -1,7 +1,7 @@
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import type { NestNodeApplication } from '@nestjs/platform-node';
 import { LoggerModule } from 'nestjs-pino';
-import type { INestApplication } from '@nestjs/common';
 import { MetadataLimitExceededError } from '@ledger/domain';
 import { unwrapTenantTransaction, withTenant, type LedgerDatabase } from '@ledger/database/storage';
 import { KYSELY_DB } from '../core/database/database.constant.js';
@@ -16,6 +16,7 @@ import { GetAccountUseCase } from './application/use-cases/get-account.use-case.
 import { ListAccountsUseCase } from './application/use-cases/list-accounts.use-case.js';
 import { SaveAccountMetadataUseCase } from './application/use-cases/save-account-metadata.use-case.js';
 import { AccountNotFoundError } from './domain/errors/account-not-found.error.js';
+import { configureNodeApp, createNodeAdapter } from '../core/http/node-http.config.js';
 
 // Every test uses new organization ids, so tests never see each other's rows
 // and nothing has to be cleaned up (the append-only tables cannot be cleaned anyway).
@@ -24,7 +25,7 @@ import { AccountNotFoundError } from './domain/errors/account-not-found.error.js
 const newOrganizationId = () => new Uuidv7IdGenerator().next();
 
 describe('AccountsModule (real database)', () => {
-  let app: INestApplication;
+  let app: NestNodeApplication;
   let db: LedgerDatabase;
   let createLedger: CreateLedgerUseCase;
   let createTransaction: CreateTransactionUseCase;
@@ -47,7 +48,8 @@ describe('AccountsModule (real database)', () => {
         TransactionsModule,
       ],
     }).compile();
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication<NestNodeApplication>(createNodeAdapter());
+    configureNodeApp(app);
     await app.init();
     db = app.get<LedgerDatabase>(KYSELY_DB);
     createLedger = app.get(CreateLedgerUseCase);

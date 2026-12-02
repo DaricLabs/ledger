@@ -5,16 +5,17 @@ accounts or transactions. Business features live next to this folder in `src/`.
 
 ## What is inside
 
-| Folder        | Job                                                        |
-| :------------ | :--------------------------------------------------------- |
-| `config/`     | Reads and checks environment variables at startup          |
-| `database/`   | Creates the database pool and checks the runtime role      |
-| `errors/`     | The one error body, the global error filter, error logging |
-| `health/`     | Liveness endpoint                                          |
-| `logging/`    | Pino setup, request ids, log levels                        |
-| `pagination/` | Page size and cursor helpers for list endpoints            |
-| `tenant/`     | `TenantGuard` and `@OrganizationId()`                      |
-| `validation/` | Global schema pipe (`@Body({ schema })`), metadata schemas |
+| Folder        | Job                                                         |
+| :------------ | :---------------------------------------------------------- |
+| `config/`     | Reads and checks environment variables at startup           |
+| `database/`   | Creates the database pool and checks the runtime role       |
+| `errors/`     | The one error body, the global error filter, error logging  |
+| `health/`     | Liveness endpoint                                           |
+| `http/`       | The HTTP adapter (`node:http`, no Express) and its settings |
+| `logging/`    | Pino setup, request ids, log levels                         |
+| `pagination/` | Page size and cursor helpers for list endpoints             |
+| `tenant/`     | `TenantGuard` and `@OrganizationId()`                       |
+| `validation/` | Global schema pipe (`@Body({ schema })`), metadata schemas  |
 
 ## Rules
 

@@ -1,6 +1,6 @@
 import { randomUUIDv7 } from 'node:crypto';
-import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import type { NestNodeApplication } from '@nestjs/platform-node';
 import {
   AccountAddress,
   AssetCode,
@@ -12,7 +12,6 @@ import {
 } from '@ledger/domain';
 import { LoggerModule } from 'nestjs-pino';
 import request from 'supertest';
-import type { App } from 'supertest/types.js';
 import { ErrorsModule } from '../../../core/errors/errors.module.js';
 import { ORGANIZATION_ID_HEADER } from '../../../core/tenant/tenant.guard.js';
 import { ValidationModule } from '../../../core/validation/validation.module.js';
@@ -35,6 +34,7 @@ import { TransactionReferenceAlreadyExistsError } from '../../domain/errors/tran
 import { Transaction } from '../../domain/entities/transaction.entity.js';
 import { encodeTransactionCursor } from '../dto/transaction-page-cursor.dto.js';
 import { TransactionsController } from './transactions.controller.js';
+import { configureNodeApp, createNodeAdapter } from '../../../core/http/node-http.config.js';
 
 // These tests start a real Nest app with the real guard, validation pipe and
 // error filters. Only the use case is fake, so no database is needed.
@@ -46,7 +46,7 @@ describe('TransactionsController', () => {
   const executeSaveMetadata = vi.fn<SaveTransactionMetadataUseCase['execute']>();
   const executeDeleteMetadata = vi.fn<DeleteTransactionMetadataUseCase['execute']>();
   const organizationId = randomUUIDv7();
-  let app: INestApplication<App>;
+  let app: NestNodeApplication;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -65,7 +65,8 @@ describe('TransactionsController', () => {
         { provide: DeleteTransactionMetadataUseCase, useValue: { execute: executeDeleteMetadata } },
       ],
     }).compile();
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication<NestNodeApplication>(createNodeAdapter());
+    configureNodeApp(app);
     await app.init();
   });
 

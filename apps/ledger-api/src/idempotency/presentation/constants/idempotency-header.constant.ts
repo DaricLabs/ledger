@@ -1,5 +1,5 @@
 /**
- * The header that carries the idempotency key, in lowercase (Express lowercases
+ * The header that carries the idempotency key, in lowercase (Node lowercases
  * all incoming header names). A client sends it to make a request safe to
  * repeat.
  */

@@ -1,6 +1,6 @@
 import { Catch } from '@nestjs/common';
 import type { ArgumentsHost, ExceptionFilter } from '@nestjs/common';
-import type { Response } from 'express';
+import type { NodeResponse } from '@nestjs/platform-node';
 import { toErrorResponse } from './error-response.mapper.js';
 
 /**
@@ -14,7 +14,7 @@ import { toErrorResponse } from './error-response.mapper.js';
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
-    const response = host.switchToHttp().getResponse<Response>();
+    const response = host.switchToHttp().getResponse<NodeResponse>();
     const { status, body } = toErrorResponse(exception);
     response.status(status).json(body);
   }

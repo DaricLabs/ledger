@@ -1,20 +1,14 @@
 import { Writable } from 'node:stream';
-import {
-  Body,
-  Controller,
-  Get,
-  NotFoundException,
-  Post,
-  UseGuards,
-  type INestApplication,
-} from '@nestjs/common';
+import { Body, Controller, Get, NotFoundException, Post, UseGuards } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import type { NestNodeApplication } from '@nestjs/platform-node';
 import { LoggerModule } from 'nestjs-pino';
 import { z } from 'zod';
 import { buildLoggerParams } from '../logging/logger-params.config.js';
 import { ORGANIZATION_ID_HEADER, TenantGuard } from '../tenant/tenant.guard.js';
 import { ValidationModule } from '../validation/validation.module.js';
 import { ErrorsModule } from './errors.module.js';
+import { configureNodeApp, createNodeAdapter } from '../http/node-http.config.js';
 
 const createLedgerSchema = z.object({
   name: z.string().min(1),
@@ -51,7 +45,7 @@ class ProbeController {
 }
 
 describe('error responses (real Nest app)', () => {
-  let app: INestApplication;
+  let app: NestNodeApplication;
   let baseUrl: string;
   const lines: { level: number; msg?: string; err?: { message?: string } }[] = [];
 
@@ -79,7 +73,8 @@ describe('error responses (real Nest app)', () => {
       ],
       controllers: [ProbeController],
     }).compile();
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication<NestNodeApplication>(createNodeAdapter());
+    configureNodeApp(app);
     await app.listen(0, '127.0.0.1');
     baseUrl = await app.getUrl();
   });
