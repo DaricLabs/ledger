@@ -51,5 +51,31 @@ services:
         '-f', '/bootstrap/0001_roles.sql',
       ]
 
+  # Broker for the outbox relay (KRaft, one node). Not started by default:
+  # `docker compose --profile kafka up -d kafka`. The image's default config
+  # advertises localhost:9092, so apps on the host reach it there.
+  kafka:
+    profiles: [kafka]
+    image: docker.io/apache/kafka:4.4.0
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:9092:9092'
+    volumes:
+      - kafkadata:/var/lib/kafka/data
+    tmpfs:
+      - /etc/kafka/secrets
+      - /mnt/shared/config
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          '/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null',
+        ]
+      interval: 10s
+      timeout: 15s
+      retries: 10
+      start_period: 20s
+
 volumes:
   pgdata:
+  kafkadata:
