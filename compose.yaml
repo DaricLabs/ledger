@@ -60,9 +60,10 @@ services:
     ports:
       - '127.0.0.1:9092:9092'
     environment:
-      # Any KAFKA_* variable makes the image drop its default server.properties, so every setting
-      # is listed. Values are the image defaults, except KAFKA_LOG_DIRS: the default is a /tmp
-      # path, which would leave the volume below empty.
+      # Any KAFKA_* variable makes the image drop its default server.properties, so the settings
+      # a single node needs are listed here; tuning settings left out use Kafka's built-in defaults.
+      # Values match the image defaults, except KAFKA_LOG_DIRS: the default is a /tmp path,
+      # which would leave the volume below empty.
       KAFKA_PROCESS_ROLES: 'broker,controller'
       KAFKA_NODE_ID: '1'
       KAFKA_CONTROLLER_QUORUM_VOTERS: '1@localhost:9093'
