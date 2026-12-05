@@ -85,10 +85,12 @@ export interface CreateDbOptions {
  * The pool is lazy: no connection is opened until the first query, so a wrong
  * URL fails on the first query and not inside this function.
  *
- * Use it with the `ledger_runtime` role (`LEDGER_RUNTIME_DATABASE_URL`). That
- * role has the least access the apps need, and row-level security applies to
- * it. Run tenant queries through `withTenant`, never directly on `db`. A plain
- * query has no tenant, so row-level security refuses it.
+ * Use it with a least-privilege role: `ledger_runtime` for the API
+ * (`LEDGER_RUNTIME_DATABASE_URL`), `ledger_relay` for the outbox relay. Each has
+ * the least access its app needs, and row-level security applies to both. The
+ * API runs tenant queries through `withTenant`, never directly on `db`. A plain
+ * query has no tenant, so row-level security refuses it. The relay is the one
+ * cross-tenant reader, and only of `outbox_events`, through its own policies.
  *
  * Why this is not used by `run-migrations.ts` or by the test helpers:
  * - `run-migrations.ts` is a short script. It connects as `ledger_migrator`,

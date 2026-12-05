@@ -84,7 +84,8 @@ describe('LedgersModule (real database)', () => {
       return {
         ledgers: await k.selectFrom('ledgers').selectAll().execute(),
         logs: await k.selectFrom('ledger_logs').selectAll().orderBy('seq').execute(),
-        events: await k.selectFrom('outbox_events').selectAll().execute(),
+        // `id` is an identity column, so it follows insert order. Without ORDER BY Postgres may return rows in any order.
+        events: await k.selectFrom('outbox_events').selectAll().orderBy('id').execute(),
       };
     });
 

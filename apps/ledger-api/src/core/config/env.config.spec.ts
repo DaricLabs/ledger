@@ -57,6 +57,25 @@ describe('envSchema', () => {
     expect(result.error?.issues[0]?.message).toBe('must connect as the ledger_runtime role');
   });
 
+  it.each([
+    '?user=ledger_migrator',
+    '?user=ledger_runtime',
+    '?user=ledger_migrator&password=other-pass',
+  ])('rejects a user in the query string (%s)', (query) => {
+    const url = `postgres://ledger_runtime:secret-pass@localhost:5432/ledger${query}`;
+    const result = envSchema.safeParse({ LEDGER_RUNTIME_DATABASE_URL: url });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.message).toBe('must not set the user in the query string');
+    expect(JSON.stringify(result.error?.issues)).not.toContain('other-pass');
+  });
+
+  it('accepts other query parameters', () => {
+    const url = `${databaseUrl}?sslmode=require&application_name=api`;
+
+    expect(envSchema.safeParse({ LEDGER_RUNTIME_DATABASE_URL: url }).success).toBe(true);
+  });
+
   it('never puts the password in the error message', () => {
     const url = 'postgres://ledger_migrator:secret-pass@localhost:5432/ledger';
     const result = envSchema.safeParse({ LEDGER_RUNTIME_DATABASE_URL: url });
