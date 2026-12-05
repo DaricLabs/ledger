@@ -17,10 +17,14 @@ export const envSchema = z.object({
 
   // Fast check on the role name in the URL. It catches the likely mistake of
   // using another role's URL. The message must never contain the URL (it has the password).
+  // The driver lets `?user=` override the username, so a user in the query string is rejected too.
   LEDGER_RELAY_DATABASE_URL: z
     .url({ protocol: /^postgres(ql)?$/ })
     .refine((value) => !URL.canParse(value) || new URL(value).username === RELAY_ROLE, {
       error: `must connect as the ${RELAY_ROLE} role`,
+    })
+    .refine((value) => !URL.canParse(value) || !new URL(value).searchParams.has('user'), {
+      error: 'must not set the user in the query string',
     }),
 
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
