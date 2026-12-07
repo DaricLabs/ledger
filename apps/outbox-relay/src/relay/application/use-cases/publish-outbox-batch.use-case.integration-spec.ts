@@ -1,6 +1,7 @@
 import { createDb, type LedgerDatabase } from '@ledger/database/storage';
 import {
   createSeedDb,
+  findAllDue,
   seedEvent,
   seedLedger,
   type ISeededLedger,
@@ -19,11 +20,12 @@ import { PublishOutboxBatchUseCase } from './publish-outbox-batch.use-case.js';
 class OneLedgerRepository implements IOutboxEventRepository {
   constructor(
     private readonly inner: IOutboxEventRepository,
+    private readonly db: LedgerDatabase,
     private readonly ledgerId: string,
   ) {}
 
   async findDue(limit: number): Promise<IRelayEvent[]> {
-    const due = await this.inner.findDue(10_000);
+    const due = await findAllDue(this.inner, this.db);
     return due.filter((event) => event.ledgerId === this.ledgerId).slice(0, limit);
   }
 
@@ -66,6 +68,7 @@ describe('PublishOutboxBatchUseCase (with the database)', () => {
     ledger = await seedLedger(seedDb);
     const repository = new OneLedgerRepository(
       new KyselyOutboxEventRepository(relayDb),
+      seedDb,
       ledger.ledgerId,
     );
     useCase = new PublishOutboxBatchUseCase(repository, publisher);

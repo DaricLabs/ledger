@@ -2,6 +2,7 @@ import type { LedgerDatabase } from '@ledger/database/storage';
 import { createDb } from '@ledger/database/storage';
 import {
   createSeedDb,
+  findAllDue,
   seedEvent,
   seedLedger,
   type ISeededLedger,
@@ -27,7 +28,7 @@ describe('KyselyOutboxEventRepository', () => {
 
   /** The due events of one ledger, as the relay sees them. */
   async function dueOf(ledger: ISeededLedger) {
-    const due = await repository.findDue(10_000);
+    const due = await findAllDue(repository, seedDb);
     return due.filter((event) => event.ledgerId === ledger.ledgerId);
   }
 
@@ -67,7 +68,7 @@ describe('KyselyOutboxEventRepository', () => {
       const second = await seedEvent(seedDb, ledger);
       const third = await seedEvent(seedDb, ledger);
 
-      const due = await repository.findDue(10_000);
+      const due = await findAllDue(repository, seedDb);
 
       expect(dueIds(due, ledger)).toEqual([first.id, second.id, third.id]);
       const ids = due.map((event) => BigInt(event.id));

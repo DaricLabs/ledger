@@ -1,5 +1,7 @@
 import { randomBytes, randomUUIDv7 } from 'node:crypto';
 import { createDb, sql, type LedgerDatabase } from '@ledger/database/storage';
+import type { IOutboxEventRepository } from '../../src/relay/application/ports/outbox-event-repository.port.js';
+import type { IRelayEvent } from '../../src/relay/domain/types/relay-event.type.js';
 
 /**
  * The relay role cannot insert, so tests seed the outbox as the superuser of
@@ -12,6 +14,24 @@ const superuserUrl =
 
 export function createSeedDb(): LedgerDatabase {
   return createDb(superuserUrl, { onPoolError: () => {} });
+}
+
+/**
+ * Every due event of the shared test database, whoever wrote it. The repository
+ * limit applies before any test filter, so the limit must cover all waiting
+ * rows: otherwise old rows of other suites could push the rows under test out
+ * of the window. The margin covers rows added between the count and the read.
+ */
+export async function findAllDue(
+  repository: IOutboxEventRepository,
+  db: LedgerDatabase,
+): Promise<IRelayEvent[]> {
+  const { count } = await db
+    .selectFrom('outbox_events')
+    .select(sql<string>`count(*)`.as('count'))
+    .where('published_at', 'is', null)
+    .executeTakeFirstOrThrow();
+  return repository.findDue(Number(count) + 1_000);
 }
 
 export interface ISeededLedger {
