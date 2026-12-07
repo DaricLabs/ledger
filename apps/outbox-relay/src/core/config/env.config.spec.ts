@@ -10,6 +10,10 @@ describe('envSchema', () => {
     expect(env).toEqual({
       PORT: 3001,
       LEDGER_RELAY_DATABASE_URL: databaseUrl,
+      RELAY_POLL_INTERVAL_MS: 1000,
+      RELAY_BATCH_SIZE: 100,
+      RELAY_PUBLISH_TIMEOUT_MS: 30_000,
+      RELAY_SHUTDOWN_GRACE_MS: 10_000,
       LOG_LEVEL: 'info',
       LOG_PRETTY: false,
     });
@@ -25,6 +29,39 @@ describe('envSchema', () => {
     const env = envSchema.parse({ LEDGER_RELAY_DATABASE_URL: databaseUrl, PORT: '8080' });
 
     expect(env.PORT).toBe(8080);
+  });
+
+  it('turns the relay number strings into numbers', () => {
+    const env = envSchema.parse({
+      LEDGER_RELAY_DATABASE_URL: databaseUrl,
+      RELAY_POLL_INTERVAL_MS: '250',
+      RELAY_BATCH_SIZE: '500',
+      RELAY_PUBLISH_TIMEOUT_MS: '5000',
+      RELAY_SHUTDOWN_GRACE_MS: '2000',
+    });
+
+    expect(env.RELAY_POLL_INTERVAL_MS).toBe(250);
+    expect(env.RELAY_BATCH_SIZE).toBe(500);
+    expect(env.RELAY_PUBLISH_TIMEOUT_MS).toBe(5000);
+    expect(env.RELAY_SHUTDOWN_GRACE_MS).toBe(2000);
+  });
+
+  it.each([
+    ['RELAY_POLL_INTERVAL_MS', '9'],
+    ['RELAY_POLL_INTERVAL_MS', '60001'],
+    ['RELAY_POLL_INTERVAL_MS', '1.5'],
+    ['RELAY_BATCH_SIZE', '0'],
+    ['RELAY_BATCH_SIZE', '1001'],
+    ['RELAY_BATCH_SIZE', 'many'],
+    ['RELAY_PUBLISH_TIMEOUT_MS', '999'],
+    ['RELAY_PUBLISH_TIMEOUT_MS', '300001'],
+    ['RELAY_SHUTDOWN_GRACE_MS', '99'],
+    ['RELAY_SHUTDOWN_GRACE_MS', '120001'],
+  ])('rejects %s=%s', (name, value) => {
+    const result = envSchema.safeParse({ LEDGER_RELAY_DATABASE_URL: databaseUrl, [name]: value });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.path).toEqual([name]);
   });
 
   it('rejects a missing LEDGER_RELAY_DATABASE_URL', () => {
