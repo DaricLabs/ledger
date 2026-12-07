@@ -27,6 +27,16 @@ export const envSchema = z.object({
       error: 'must not set the user in the query string',
     }),
 
+  // Starting guesses, to be tuned with real load. A bigger batch means fewer round trips, but a
+  // bigger batch to send again after a failure. The upper limits keep one run bounded.
+  RELAY_POLL_INTERVAL_MS: z.coerce.number().int().min(10).max(60_000).default(1_000),
+  RELAY_BATCH_SIZE: z.coerce.number().int().min(1).max(1_000).default(100),
+  // A publish that takes longer is aborted and counts as failed, so a stuck broker cannot stop the relay.
+  RELAY_PUBLISH_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(300_000).default(30_000),
+  // On shutdown, how long the run in progress may finish before its publish is aborted.
+  // Keep it under the time the orchestrator gives a process before it kills it (30 s on Kubernetes).
+  RELAY_SHUTDOWN_GRACE_MS: z.coerce.number().int().min(100).max(120_000).default(10_000),
+
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
   LOG_PRETTY: z
     .enum(['true', 'false'])
