@@ -14,6 +14,9 @@ describe('envSchema', () => {
       RELAY_BATCH_SIZE: 100,
       RELAY_PUBLISH_TIMEOUT_MS: 30_000,
       RELAY_SHUTDOWN_GRACE_MS: 10_000,
+      KAFKA_BROKERS: ['localhost:9092'],
+      KAFKA_CLIENT_ID: 'ledger-outbox-relay',
+      KAFKA_TOPIC: 'ledger.events',
       LOG_LEVEL: 'info',
       LOG_PRETTY: false,
     });
@@ -62,6 +65,35 @@ describe('envSchema', () => {
 
     expect(result.success).toBe(false);
     expect(result.error?.issues[0]?.path).toEqual([name]);
+  });
+
+  it('splits KAFKA_BROKERS into a list and ignores spaces and empty items', () => {
+    const env = envSchema.parse({
+      LEDGER_RELAY_DATABASE_URL: databaseUrl,
+      KAFKA_BROKERS: ' kafka-1:9092, kafka-2:9092 ,',
+    });
+
+    expect(env.KAFKA_BROKERS).toEqual(['kafka-1:9092', 'kafka-2:9092']);
+  });
+
+  it.each([
+    ['KAFKA_BROKERS', ''],
+    ['KAFKA_BROKERS', 'kafka'],
+    ['KAFKA_BROKERS', 'kafka:9092,other'],
+    ['KAFKA_BROKERS', 'kafka:port'],
+    ['KAFKA_CLIENT_ID', 'two words'],
+    ['KAFKA_CLIENT_ID', ''],
+    ['KAFKA_TOPIC', ''],
+    ['KAFKA_TOPIC', 'has space'],
+    ['KAFKA_TOPIC', 'a/b'],
+    ['KAFKA_TOPIC', '..'],
+    ['KAFKA_TOPIC', 'a'.repeat(250)],
+  ])('rejects %s=%j', (name, value) => {
+    const result = envSchema.safeParse({ LEDGER_RELAY_DATABASE_URL: databaseUrl, [name]: value });
+
+    expect(result.success).toBe(false);
+    // The path of a broker list issue ends with the index of the bad broker, so only its start is checked.
+    expect(result.error?.issues[0]?.path[0]).toBe(name);
   });
 
   it('rejects a missing LEDGER_RELAY_DATABASE_URL', () => {

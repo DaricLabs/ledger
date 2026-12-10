@@ -37,6 +37,30 @@ export const envSchema = z.object({
   // Keep it under the time the orchestrator gives a process before it kills it (30 s on Kubernetes).
   RELAY_SHUTDOWN_GRACE_MS: z.coerce.number().int().min(100).max(120_000).default(10_000),
 
+  // Comma-separated `host:port` list. The client needs one broker that answers; it finds the others itself.
+  KAFKA_BROKERS: z
+    .string()
+    .default('localhost:9092')
+    .transform((value) =>
+      value
+        .split(',')
+        .map((broker) => broker.trim())
+        .filter((broker) => broker !== ''),
+    )
+    .pipe(z.array(z.string().regex(/^[^\s:,]+:\d{1,5}$/, { error: 'must be host:port' })).min(1)),
+  // Shows in the broker logs and quotas. Kafka allows no spaces here.
+  KAFKA_CLIENT_ID: z
+    .string()
+    .regex(/^\S+$/, { error: 'must not contain spaces' })
+    .default('ledger-outbox-relay'),
+  // Created by the platform, not by the relay (see compose.yaml). One topic for every event, keyed by
+  // ledger. Kafka allows only these characters, at most 249 of them, and not `.` or `..`.
+  KAFKA_TOPIC: z
+    .string()
+    .regex(/^[a-zA-Z0-9._-]{1,249}$/, { error: 'must use letters, digits, ".", "_" and "-" only' })
+    .refine((value) => value !== '.' && value !== '..', { error: 'must not be "." or ".."' })
+    .default('ledger.events'),
+
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
   LOG_PRETTY: z
     .enum(['true', 'false'])

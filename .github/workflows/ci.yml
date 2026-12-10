@@ -35,7 +35,7 @@ jobs:
       - run: pnpm typecheck # tsc --noEmit, also checks test files
       - run: pnpm test # unit tests only
 
-  # Slower checks. Needs a real Postgres.
+  # Slower checks. Needs a real Postgres and a real Kafka.
   database:
     name: database
     runs-on: ubuntu-latest
@@ -59,6 +59,10 @@ jobs:
 
       - name: Start Postgres
         run: docker compose -f compose.test.yaml up -d --wait postgres
+
+      - name: Start Kafka
+        # For the relay's Kafka integration tests
+        run: docker compose -f compose.test.yaml up -d --wait kafka
 
       - name: Create database roles
         # Runs `bootstrap/0001_roles.sql` as the superuser
@@ -84,4 +88,4 @@ jobs:
 
       - name: Show Postgres logs
         if: failure() # only runs when a step above failed
-        run: docker compose -f compose.test.yaml logs postgres
+        run: docker compose -f compose.test.yaml logs postgres kafka
