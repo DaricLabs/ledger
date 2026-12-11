@@ -2,32 +2,30 @@ name: daric-ledger
 
 # One image for the server and the psql client, so their versions can't drift.
 x-postgres-image: &postgres-image docker.io/library/postgres:18-alpine
+x-kafka-image: &kafka-image docker.io/apache/kafka:4.4.0
 
 services:
   postgres:
     image: *postgres-image
     restart: unless-stopped
-    shm_size: 256mb # default /dev/shm is 64 MB, too small for parallel queries
+    shm_size: 256mb
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: ledger
-      # Simple byte-order sorting. Only applied when the volume is first created.
       POSTGRES_INITDB_ARGS: '--encoding=UTF-8 --locale=C.UTF-8'
     ports:
       - '127.0.0.1:${LEDGER_DB_PORT:-5432}:5432'
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
-      # "$$" makes Compose leave the variable for the container shell to expand
       test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
       interval: 2s
       timeout: 3s
       retries: 15
       start_period: 5s
 
-  # One-shot job that creates the roles. It needs psql -v variables, so it
-  # cannot be a /docker-entrypoint-initdb.d script.
+  # One-shot job that creates the database roles.
   bootstrap:
     profiles: [setup]
     image: *postgres-image
@@ -37,8 +35,7 @@ services:
     environment:
       PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
     volumes:
-      - ./packages/database/bootstrap:/bootstrap:ro,z # ":z" = SELinux label (Fedora)
-    # Flag/value pairs stay grouped on one line, so Prettier is told to skip this list.
+      - ./packages/database/bootstrap:/bootstrap:ro,z
     # prettier-ignore
     entrypoint:
       [
@@ -51,19 +48,14 @@ services:
         '-f', '/bootstrap/0001_roles.sql',
       ]
 
-  # Broker for the outbox relay (KRaft, one node). Not started by default:
-  # `docker compose --profile kafka up -d kafka`. Apps on the host reach it at localhost:9092.
+  # Broker for the outbox relay (KRaft, one node)
   kafka:
     profiles: [kafka]
-    image: docker.io/apache/kafka:4.4.0
+    image: *kafka-image
     restart: unless-stopped
     ports:
       - '127.0.0.1:9092:9092'
     environment:
-      # Any KAFKA_* variable makes the image drop its default server.properties, so the settings
-      # a single node needs are listed here; tuning settings left out use Kafka's built-in defaults.
-      # Values match the image defaults, except KAFKA_LOG_DIRS: the default is a /tmp path,
-      # which would leave the volume below empty.
       KAFKA_PROCESS_ROLES: 'broker,controller'
       KAFKA_NODE_ID: '1'
       KAFKA_CONTROLLER_QUORUM_VOTERS: '1@localhost:9093'
@@ -80,8 +72,6 @@ services:
       KAFKA_LOG_DIRS: '/var/lib/kafka/data'
     volumes:
       - kafkadata:/var/lib/kafka/data
-    # The image declares these two paths as volumes; empty in-memory mounts stop Compose from
-    # creating a hashed anonymous volume for each
     tmpfs:
       - /etc/kafka/secrets
       - /mnt/shared/config
@@ -95,6 +85,24 @@ services:
       timeout: 15s
       retries: 10
       start_period: 20s
+
+  # One-shot job that creates the topic the relay publishes to; the relay never creates it.
+  # The topic name must match KAFKA_TOPIC of apps/outbox-relay.
+  kafka-topics:
+    profiles: [kafka]
+    image: *kafka-image
+    network_mode: 'service:kafka'
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: 'no'
+    # prettier-ignore
+    entrypoint:
+      [
+        '/opt/kafka/bin/kafka-topics.sh', '--bootstrap-server', 'localhost:9092',
+        '--create', '--if-not-exists', '--topic', 'ledger.events',
+        '--partitions', '6', '--replication-factor', '1',
+      ]
 
 volumes:
   pgdata:
