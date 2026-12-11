@@ -17,6 +17,7 @@ describe('envSchema', () => {
       KAFKA_BROKERS: ['localhost:9092'],
       KAFKA_CLIENT_ID: 'ledger-outbox-relay',
       KAFKA_TOPIC: 'ledger.events',
+      KAFKA_MAX_BATCH_BYTES: 786_432,
       LOG_LEVEL: 'info',
       LOG_PRETTY: false,
     });
@@ -60,6 +61,27 @@ describe('envSchema', () => {
     ['RELAY_PUBLISH_TIMEOUT_MS', '300001'],
     ['RELAY_SHUTDOWN_GRACE_MS', '99'],
     ['RELAY_SHUTDOWN_GRACE_MS', '120001'],
+  ])('rejects %s=%s', (name, value) => {
+    const result = envSchema.safeParse({ LEDGER_RELAY_DATABASE_URL: databaseUrl, [name]: value });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.path).toEqual([name]);
+  });
+
+  it('turns KAFKA_MAX_BATCH_BYTES into a number', () => {
+    const env = envSchema.parse({
+      LEDGER_RELAY_DATABASE_URL: databaseUrl,
+      KAFKA_MAX_BATCH_BYTES: '500000',
+    });
+
+    expect(env.KAFKA_MAX_BATCH_BYTES).toBe(500_000);
+  });
+
+  it.each([
+    ['KAFKA_MAX_BATCH_BYTES', '1023'],
+    ['KAFKA_MAX_BATCH_BYTES', '104857601'],
+    ['KAFKA_MAX_BATCH_BYTES', '1.5'],
+    ['KAFKA_MAX_BATCH_BYTES', 'big'],
   ])('rejects %s=%s', (name, value) => {
     const result = envSchema.safeParse({ LEDGER_RELAY_DATABASE_URL: databaseUrl, [name]: value });
 

@@ -22,8 +22,11 @@ export interface IKafkaProducerSettings {
  * The retry numbers are bounds, not tuned values. The client retries a failed request a
  * few times, then the error goes up and the relay sends the batch again on its next run.
  * Keep `retries` above 1: the library turns a value of 1 or less into endless retries.
- * Worst case, a send gives up after about 40 s. The relay stops waiting earlier, at
- * `RELAY_PUBLISH_TIMEOUT_MS` (30 s by default); the send then ends by itself in the background.
+ * Worst case, a send gives up after about 40 s. That is longer than the relay waits
+ * (`RELAY_PUBLISH_TIMEOUT_MS`, 30 s by default), so the publisher gives every send a
+ * `sendTimeout` that ends with the relay's timeout: the client then drops the send if it is
+ * still queued and stops retrying it. These numbers alone do not bound the sends the relay
+ * leaves behind, the `sendTimeout` does.
  */
 export function createKafkaProducer(settings: IKafkaProducerSettings): KafkaProducer {
   return new Producer({

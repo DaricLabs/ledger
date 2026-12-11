@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { ConfigService } from '@nestjs/config';
 import type { Env } from '../../../core/config/env.config.js';
 import type { KafkaProducer } from '../../../core/kafka/kafka-producer.config.js';
@@ -5,6 +6,19 @@ import type { IRelayEvent } from '../../domain/types/relay-event.type.js';
 import { KafkaEventPublisher } from './kafka-event-publisher.adapter.js';
 
 const topic = 'test.events';
+const publishTimeoutMs = 30_000;
+
+interface ISentMessage {
+  topic: string;
+  key: string;
+  value: string;
+  headers: Record<string, string>;
+}
+interface ISendOptions {
+  messages: ISentMessage[];
+  acks: number;
+  sendTimeout: number;
+}
 
 function event(overrides: Partial<IRelayEvent> = {}): IRelayEvent {
   return {
@@ -22,13 +36,38 @@ function event(overrides: Partial<IRelayEvent> = {}): IRelayEvent {
   };
 }
 
+/** An event whose payload is about `characters` characters of text. */
+function bigEvent(id: number, characters: number, character = 'x'): IRelayEvent {
+  return event({ id: String(id), payload: { blob: character.repeat(characters) } });
+}
+
 describe('KafkaEventPublisher', () => {
   const send = vi.fn<(options: unknown) => Promise<unknown>>();
   const producer = { send } as unknown as KafkaProducer;
-  const config = {
-    get: (key: keyof Env) => (key === 'KAFKA_TOPIC' ? topic : undefined),
-  } as unknown as ConfigService<Env, true>;
-  const publisher = new KafkaEventPublisher(producer, config);
+
+  function publisherWith(maxBatchBytes = 786_432): KafkaEventPublisher {
+    const values: Partial<Env> = {
+      KAFKA_TOPIC: topic,
+      KAFKA_MAX_BATCH_BYTES: maxBatchBytes,
+      RELAY_PUBLISH_TIMEOUT_MS: publishTimeoutMs,
+    };
+    const config = { get: (key: keyof Env) => values[key] } as unknown as ConfigService<Env, true>;
+    return new KafkaEventPublisher(producer, config);
+  }
+
+  const publisher = publisherWith();
+
+  /** The options of the n-th `send` call (0-based). */
+  function sendCall(n: number): ISendOptions {
+    return send.mock.calls[n]![0] as ISendOptions;
+  }
+
+  /** The event ids of every `send` call, in order: one list per call. */
+  function sentIds(): string[][] {
+    return send.mock.calls.map(([options]) =>
+      (options as ISendOptions).messages.map((m) => (JSON.parse(m.value) as { id: string }).id),
+    );
+  }
 
   beforeEach(() => {
     send.mockReset();
@@ -42,10 +81,7 @@ describe('KafkaEventPublisher', () => {
     );
 
     expect(send).toHaveBeenCalledOnce();
-    const { messages, acks } = send.mock.calls[0]![0] as {
-      messages: { topic: string; key: string; value: string }[];
-      acks: number;
-    };
+    const { messages, acks } = sendCall(0);
     expect(acks).toBe(-1); // all in-sync replicas
     expect(messages.map((m) => [m.topic, m.key])).toEqual([
       [topic, 'ledger-1'],
@@ -56,9 +92,7 @@ describe('KafkaEventPublisher', () => {
   it('writes the value as JSON with a fixed shape and the event type and version as headers', async () => {
     await publisher.publish([event()], new AbortController().signal);
 
-    const { messages } = send.mock.calls[0]![0] as {
-      messages: { value: string; headers: Record<string, string> }[];
-    };
+    const { messages } = sendCall(0);
     expect(JSON.parse(messages[0]!.value)).toEqual({
       id: '41',
       organizationId: 'org-1',
@@ -114,5 +148,148 @@ describe('KafkaEventPublisher', () => {
     await expect(publishing).rejects.toBe(reason);
     failSend(new Error('send gave up later')); // the background send ends: must not throw anywhere
     await new Promise((resolve) => setImmediate(resolve));
+  });
+
+  describe('send timeout', () => {
+    it('gives the send the time the relay waits, so the client drops it when the relay stops waiting', async () => {
+      await publisher.publish([event()], new AbortController().signal);
+
+      const { sendTimeout } = sendCall(0);
+      expect(sendTimeout).toBeLessThanOrEqual(publishTimeoutMs);
+      expect(sendTimeout).toBeGreaterThan(publishTimeoutMs - 1_000);
+    });
+
+    it('gives a later send only what is left of that time, not a fresh one', async () => {
+      send.mockImplementationOnce(async () => {
+        await sleep(30);
+        return { offsets: [] };
+      });
+      const small = publisherWith(2_000);
+
+      await small.publish([bigEvent(1, 1_000), bigEvent(2, 1_000)], new AbortController().signal);
+
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(sendCall(1).sendTimeout).toBeLessThan(sendCall(0).sendTimeout);
+    });
+
+    it('never asks for less than 1 ms, even when the time is already used up', async () => {
+      let now = 0;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => (now += 60_000));
+
+      try {
+        await publisher.publish([event()], new AbortController().signal);
+      } finally {
+        clock.mockRestore();
+      }
+
+      expect(sendCall(0).sendTimeout).toBe(1);
+    });
+  });
+
+  describe('a batch bigger than the size limit', () => {
+    // A 1,000-character event is about 1,400 bytes with its record framing, so a limit of 3,000 holds two.
+    const limited = publisherWith(3_000);
+
+    it('goes out in several sends, in the order given', async () => {
+      const batch = [1, 2, 3, 4, 5].map((id) => bigEvent(id, 1_000));
+
+      await limited.publish(batch, new AbortController().signal);
+
+      expect(sentIds()).toEqual([['1', '2'], ['3', '4'], ['5']]);
+    });
+
+    it('keeps one ledger in one send stream: the keys never change on the way', async () => {
+      const batch = [1, 2, 3].map((id) => ({
+        ...bigEvent(id, 1_000),
+        ledgerId: `ledger-${id % 2}`,
+      }));
+
+      await limited.publish(batch, new AbortController().signal);
+
+      const keys = send.mock.calls.flatMap(([options]) =>
+        (options as ISendOptions).messages.map((m) => m.key),
+      );
+      expect(keys).toEqual(['ledger-1', 'ledger-0', 'ledger-1']);
+    });
+
+    it('sends one after the other: the next one starts only when the one before is stored', async () => {
+      const finish: (() => void)[] = [];
+      send.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finish.push(() => resolve({ offsets: [] }));
+          }),
+      );
+      const batch = [1, 2, 3].map((id) => bigEvent(id, 1_500));
+
+      const publishing = limited.publish(batch, new AbortController().signal);
+      await sleep(10);
+      expect(send).toHaveBeenCalledTimes(1);
+
+      finish[0]!();
+      await sleep(10);
+      expect(send).toHaveBeenCalledTimes(2);
+
+      finish[1]!();
+      await sleep(10);
+      expect(send).toHaveBeenCalledTimes(3);
+
+      finish[2]!();
+      await publishing;
+    });
+
+    it('counts bytes, not characters', async () => {
+      // 1,000 euro signs are 1,000 characters but 3,000 bytes: two do not fit under 5,000 bytes.
+      const bytes = publisherWith(5_000);
+
+      await bytes.publish(
+        [bigEvent(1, 1_000, '€'), bigEvent(2, 1_000, '€')],
+        new AbortController().signal,
+      );
+
+      expect(sentIds()).toEqual([['1'], ['2']]);
+    });
+
+    it('puts an event above the limit in a send of its own, in its place', async () => {
+      const batch = [bigEvent(1, 100), bigEvent(2, 6_000), bigEvent(3, 100)];
+
+      await limited.publish(batch, new AbortController().signal);
+
+      expect(sentIds()).toEqual([['1'], ['2'], ['3']]);
+    });
+
+    it('fits small events together in one send', async () => {
+      const batch = [1, 2, 3].map((id) => bigEvent(id, 100));
+
+      await limited.publish(batch, new AbortController().signal);
+
+      expect(sentIds()).toEqual([['1', '2', '3']]);
+    });
+
+    it('stops at the first send that fails, does not start the next ones, and rejects with its error', async () => {
+      send.mockResolvedValueOnce({ offsets: [] });
+      send.mockRejectedValueOnce(new Error('message too large'));
+      const batch = [1, 2, 3, 4, 5].map((id) => bigEvent(id, 1_000));
+
+      await expect(limited.publish(batch, new AbortController().signal)).rejects.toThrow(
+        'message too large',
+      );
+
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not start the next send once the signal aborts', async () => {
+      const controller = new AbortController();
+      const reason = new Error('shutting down');
+      send.mockImplementationOnce(async () => {
+        controller.abort(reason); // the abort comes while the first send is stored
+        return { offsets: [] };
+      });
+      const batch = [1, 2, 3, 4].map((id) => bigEvent(id, 1_000));
+
+      await expect(limited.publish(batch, controller.signal)).rejects.toBe(reason);
+
+      expect(send).toHaveBeenCalledOnce();
+    });
   });
 });

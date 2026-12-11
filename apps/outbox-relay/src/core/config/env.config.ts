@@ -60,6 +60,14 @@ export const envSchema = z.object({
     .regex(/^[a-zA-Z0-9._-]{1,249}$/, { error: 'must use letters, digits, ".", "_" and "-" only' })
     .refine((value) => value !== '.' && value !== '..', { error: 'must not be "." or ".."' })
     .default('ledger.events'),
+  // The most bytes (key, value, headers) the relay puts in one send; a bigger batch goes out in
+  // several sends, one after the other. The broker refuses a record batch above its
+  // `message.max.bytes` (1 MiB by default, counted per partition) and the client does not split one,
+  // so keep this under that limit, with room for the record framing. The default is above the
+  // biggest event ledger-api can write (64 KiB of metadata, which JSON can grow up to six times,
+  // plus 100 postings: under 500 KB), so a legal event never has to go alone. An event above the
+  // number is still sent, alone: the broker decides.
+  KAFKA_MAX_BATCH_BYTES: z.coerce.number().int().min(1_024).max(104_857_600).default(786_432),
 
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
   LOG_PRETTY: z
