@@ -59,6 +59,8 @@ export interface ISeedEventValues {
   payload?: Record<string, string>;
   /** Seeds an already published event. */
   published?: boolean;
+  /** Seeds an event the broker refused for good (with an attempt and an error, as the table requires). */
+  poisoned?: boolean;
   publishAttempts?: number;
   nextAttemptAt?: Date;
 }
@@ -87,6 +89,7 @@ export async function seedEvent(
     .executeTakeFirstOrThrow();
 
   const published = values.published ?? false;
+  const poisoned = values.poisoned ?? false;
   const row = await db
     .insertInto('outbox_events')
     .values({
@@ -99,8 +102,10 @@ export async function seedEvent(
       payload: values.payload ?? {},
       // The database clock, not `new Date()`: a published row may not be older than `created_at`.
       published_at: published ? sql<Date>`now()` : null,
-      // A published row needs at least one attempt (a table check).
-      publish_attempts: values.publishAttempts ?? (published ? 1 : 0),
+      poisoned_at: poisoned ? sql<Date>`now()` : null,
+      last_error: poisoned ? 'refused' : null, // a poisoned row needs an error (a table check)
+      // A published or poisoned row needs at least one attempt (a table check).
+      publish_attempts: values.publishAttempts ?? (published || poisoned ? 1 : 0),
       ...(values.nextAttemptAt === undefined ? {} : { next_attempt_at: values.nextAttemptAt }),
     })
     .returning(['id', 'log_seq'])

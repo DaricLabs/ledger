@@ -13,6 +13,8 @@ describe('envSchema', () => {
       RELAY_POLL_INTERVAL_MS: 1000,
       RELAY_BATCH_SIZE: 100,
       RELAY_PUBLISH_TIMEOUT_MS: 30_000,
+      RELAY_RETRY_BASE_DELAY_MS: 1_000,
+      RELAY_RETRY_MAX_DELAY_MS: 30_000,
       RELAY_SHUTDOWN_GRACE_MS: 10_000,
       KAFKA_BROKERS: ['localhost:9092'],
       KAFKA_CLIENT_ID: 'ledger-outbox-relay',
@@ -59,6 +61,10 @@ describe('envSchema', () => {
     ['RELAY_BATCH_SIZE', 'many'],
     ['RELAY_PUBLISH_TIMEOUT_MS', '999'],
     ['RELAY_PUBLISH_TIMEOUT_MS', '300001'],
+    ['RELAY_RETRY_BASE_DELAY_MS', '9'],
+    ['RELAY_RETRY_BASE_DELAY_MS', '3600001'],
+    ['RELAY_RETRY_MAX_DELAY_MS', '9'],
+    ['RELAY_RETRY_MAX_DELAY_MS', '3600001'],
     ['RELAY_SHUTDOWN_GRACE_MS', '99'],
     ['RELAY_SHUTDOWN_GRACE_MS', '120001'],
   ])('rejects %s=%s', (name, value) => {
@@ -66,6 +72,37 @@ describe('envSchema', () => {
 
     expect(result.success).toBe(false);
     expect(result.error?.issues[0]?.path).toEqual([name]);
+  });
+
+  it('turns the retry delay strings into numbers', () => {
+    const env = envSchema.parse({
+      LEDGER_RELAY_DATABASE_URL: databaseUrl,
+      RELAY_RETRY_BASE_DELAY_MS: '500',
+      RELAY_RETRY_MAX_DELAY_MS: '5000',
+    });
+
+    expect(env.RELAY_RETRY_BASE_DELAY_MS).toBe(500);
+    expect(env.RELAY_RETRY_MAX_DELAY_MS).toBe(5_000);
+  });
+
+  it('accepts a base delay equal to the max delay', () => {
+    const result = envSchema.safeParse({
+      LEDGER_RELAY_DATABASE_URL: databaseUrl,
+      RELAY_RETRY_BASE_DELAY_MS: '2000',
+      RELAY_RETRY_MAX_DELAY_MS: '2000',
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it('rejects a base delay above the max delay', () => {
+    const result = envSchema.safeParse({
+      LEDGER_RELAY_DATABASE_URL: databaseUrl,
+      RELAY_RETRY_BASE_DELAY_MS: '5000',
+      RELAY_RETRY_MAX_DELAY_MS: '1000',
+    });
+
+    expect(result.success).toBe(false);
   });
 
   it('turns KAFKA_MAX_BATCH_BYTES into a number', () => {

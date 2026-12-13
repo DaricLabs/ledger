@@ -3,7 +3,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { BeforeApplicationShutdown, OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../../core/config/env.config.js';
-import { PublishOutboxBatchUseCase } from '../../application/use-cases/publish-outbox-batch.use-case.js';
+import {
+  PublishOutboxBatchUseCase,
+  type IPublishBatchResult,
+} from '../../application/use-cases/publish-outbox-batch.use-case.js';
 
 /**
  * Drives the relay: it runs the publish use case again and again, for the life
@@ -11,9 +14,16 @@ import { PublishOutboxBatchUseCase } from '../../application/use-cases/publish-o
  * an HTTP API.
  *
  * One run at a time, never in parallel, so events leave in order. After a run
- * it goes on at once when the batch was full (a backlog), and otherwise waits
- * `RELAY_POLL_INTERVAL_MS`. A failed run is logged and tried again after the
- * same wait, so the loop never dies from an error.
+ * it goes on at once when the batch was full and nothing failed (a backlog; a poison
+ * is handled, so it does not count as a failure), and
+ * otherwise waits `RELAY_POLL_INTERVAL_MS`. A failed run is logged and tried again
+ * after the same wait, so the loop never dies from an error. What the failed events
+ * wait on top of that (their backoff) is recorded in the outbox, not here: the loop
+ * only paces itself, and the events that are not backed off go on in the next run.
+ *
+ * An event that the broker refused for good (poison) is logged at error level, with the
+ * ids an operator needs. That log line is the alert: the ledger of that event is blocked
+ * until someone fixes the event and clears its mark, and nothing else will tell them.
  *
  * Every run gets a signal that aborts after `RELAY_PUBLISH_TIMEOUT_MS`, so a
  * stuck broker fails the run instead of freezing the loop.
@@ -89,30 +99,51 @@ export class OutboxRelayPoller implements OnApplicationBootstrap, BeforeApplicat
   private async run(): Promise<void> {
     const { signal: stop } = this.stopController;
     while (!stop.aborted) {
-      const published = await this.runOnce();
-      if (published === this.batchSize) {
-        continue; // the batch was full, so more events may be waiting
+      if (await this.runOnce()) {
+        continue;
       }
       // Only the stop signal can end the wait early, and then the loop ends.
       await sleep(this.intervalMs, undefined, { signal: stop }).catch(() => undefined);
     }
   }
 
-  /** One run of the use case. It never throws: a failure is logged and counts as 0 published. */
-  private async runOnce(): Promise<number> {
+  /**
+   * One run of the use case. It never throws: a failure is logged. It also waits for the
+   * poll interval after a failure of the database, which says nothing about the events.
+   *
+   * @returns True when the next run should start at once: the batch was full, and it did not fail
+   *   (a poison does not count as a failure here).
+   */
+  private async runOnce(): Promise<boolean> {
     const signal = AbortSignal.any([
       this.abortController.signal,
       AbortSignal.timeout(this.publishTimeoutMs),
     ]);
     try {
-      const published = await this.publishBatch.execute(this.batchSize, signal);
-      if (published > 0) {
-        this.logger.debug({ published }, 'Published events');
-      }
-      return published;
+      const result = await this.publishBatch.execute(this.batchSize, signal);
+      this.logResult(result);
+      // A poison is handled (that event and its ledger are now held back), so it does not slow
+      // the loop down. Any other failure may be a broker outage: wait before the next try.
+      const handled = result.failure === undefined || result.poisoned !== undefined;
+      return handled && result.read === this.batchSize;
     } catch (error) {
       this.logFailure(error);
-      return 0;
+      return false;
+    }
+  }
+
+  private logResult(result: IPublishBatchResult): void {
+    if (result.poisoned !== undefined) {
+      const { id, organizationId, ledgerId, logSeq, eventType } = result.poisoned;
+      this.logger.error(
+        { err: result.failure, eventId: id, organizationId, ledgerId, logSeq, eventType },
+        'Event refused by the broker and poisoned: its ledger is blocked until it is fixed',
+      );
+    } else if (result.failure !== undefined) {
+      this.logFailure(result.failure);
+    }
+    if (result.published > 0) {
+      this.logger.debug({ published: result.published }, 'Published events');
     }
   }
 

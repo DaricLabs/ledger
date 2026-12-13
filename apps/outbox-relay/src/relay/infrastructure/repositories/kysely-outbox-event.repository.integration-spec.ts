@@ -35,9 +35,17 @@ describe('KyselyOutboxEventRepository', () => {
   async function stateOf(id: string) {
     return seedDb
       .selectFrom('outbox_events')
-      .select(['published_at', 'publish_attempts'])
+      .select(['published_at', 'publish_attempts', 'next_attempt_at', 'last_error', 'poisoned_at'])
       .where('id', '=', id)
       .executeTakeFirstOrThrow();
+  }
+
+  /** An event of `ledger` that failed once and waits `ms` (negative: its wait is over). */
+  function seedFailedEvent(ledger: ISeededLedger, ms: number) {
+    return seedEvent(seedDb, ledger, {
+      publishAttempts: 1,
+      nextAttemptAt: new Date(Date.now() + ms),
+    });
   }
 
   describe('findDue', () => {
@@ -60,6 +68,16 @@ describe('KyselyOutboxEventRepository', () => {
       expect(event?.eventVersion).toBe(1);
       expect(event?.payload).toEqual({ key: 'value' });
       expect(event?.createdAt).toBeInstanceOf(Date);
+      expect(event?.publishAttempts).toBe(0);
+    });
+
+    it('returns how many times an event failed', async () => {
+      const ledger = await seedLedger(seedDb);
+      await seedFailedEvent(ledger, -60_000);
+
+      const [event] = await dueOf(ledger);
+
+      expect(event?.publishAttempts).toBe(1);
     });
 
     it('returns the oldest events first', async () => {
@@ -92,20 +110,251 @@ describe('KyselyOutboxEventRepository', () => {
     });
 
     it('skips an event until its next attempt time, and returns it after', async () => {
-      const ledger = await seedLedger(seedDb);
-      const later = await seedEvent(seedDb, ledger, {
-        nextAttemptAt: new Date(Date.now() + 60_000),
-        publishAttempts: 1,
-      });
-      const past = await seedEvent(seedDb, ledger, {
-        nextAttemptAt: new Date(Date.now() - 60_000),
-        publishAttempts: 1,
-      });
+      // Two ledgers: in one ledger, the waiting event would hold back the due one (see below).
+      const waitingLedger = await seedLedger(seedDb);
+      const dueLedger = await seedLedger(seedDb);
+      const later = await seedFailedEvent(waitingLedger, 60_000);
+      const past = await seedFailedEvent(dueLedger, -60_000);
 
-      const ids = (await dueOf(ledger)).map((event) => event.id);
+      const ids = (await findAllDue(repository, seedDb)).map((event) => event.id);
 
-      expect(ids).toEqual([past.id]);
+      expect(ids).toContain(past.id);
       expect(ids).not.toContain(later.id);
+    });
+  });
+
+  describe('findDue: events of a ledger never overtake each other', () => {
+    it('skips a poisoned event', async () => {
+      const ledger = await seedLedger(seedDb);
+      const poisoned = await seedEvent(seedDb, ledger, { poisoned: true });
+
+      expect((await dueOf(ledger)).map((event) => event.id)).not.toContain(poisoned.id);
+    });
+
+    it('holds back the later events of a ledger while an earlier event waits for its retry', async () => {
+      const ledger = await seedLedger(seedDb);
+      await seedFailedEvent(ledger, 60_000);
+      await seedEvent(seedDb, ledger);
+      await seedEvent(seedDb, ledger);
+
+      expect(await dueOf(ledger)).toEqual([]);
+    });
+
+    it('holds back the later events of a ledger while an earlier event is poisoned', async () => {
+      const ledger = await seedLedger(seedDb);
+      await seedEvent(seedDb, ledger, { poisoned: true });
+      await seedEvent(seedDb, ledger);
+
+      expect(await dueOf(ledger)).toEqual([]);
+    });
+
+    it('still returns the events before the one that waits', async () => {
+      const ledger = await seedLedger(seedDb);
+      const before = await seedEvent(seedDb, ledger);
+      await seedFailedEvent(ledger, 60_000);
+      await seedEvent(seedDb, ledger);
+
+      expect((await dueOf(ledger)).map((event) => event.id)).toEqual([before.id]);
+    });
+
+    it('returns the failed event and the ones behind it together once its wait is over', async () => {
+      const ledger = await seedLedger(seedDb);
+      const failed = await seedFailedEvent(ledger, -60_000);
+      const behind = await seedEvent(seedDb, ledger);
+
+      expect((await dueOf(ledger)).map((event) => event.id)).toEqual([failed.id, behind.id]);
+    });
+
+    it('does not hold back for an earlier event that is already published', async () => {
+      const ledger = await seedLedger(seedDb);
+      await seedEvent(seedDb, ledger, { published: true, publishAttempts: 3 });
+      const waiting = await seedEvent(seedDb, ledger);
+
+      expect((await dueOf(ledger)).map((event) => event.id)).toEqual([waiting.id]);
+    });
+
+    it('does not hold back the other ledgers, not even of the same organization', async () => {
+      const blocked = await seedLedger(seedDb);
+      await seedEvent(seedDb, blocked, { poisoned: true });
+      await seedEvent(seedDb, blocked);
+      const free = await seedEvent(seedDb, await seedLedger(seedDb));
+
+      const due = await findAllDue(repository, seedDb);
+
+      expect(due.map((event) => event.id)).toContain(free.id);
+      expect(due.filter((event) => event.ledgerId === blocked.ledgerId)).toEqual([]);
+    });
+
+    it('applies the limit to the events that can be sent, not to the held back ones', async () => {
+      const blocked = await seedLedger(seedDb);
+      await seedEvent(seedDb, blocked, { poisoned: true });
+      await seedEvent(seedDb, blocked);
+      const free = await seedLedger(seedDb);
+      const freeEvent = await seedEvent(seedDb, free);
+
+      const due = await repository.findDue(Number.MAX_SAFE_INTEGER);
+
+      expect(due.map((event) => event.id)).toContain(freeEvent.id);
+      expect(due.filter((event) => event.ledgerId === blocked.ledgerId)).toEqual([]);
+    });
+  });
+
+  describe('recordFailedAttempts', () => {
+    it('counts the attempt, keeps the error, and sets the next attempt after the wait', async () => {
+      const ledger = await seedLedger(seedDb);
+      const seeded = await seedEvent(seedDb, ledger);
+      const before = Date.now();
+
+      await repository.recordFailedAttempts(
+        [{ eventId: seeded.id, delayMs: 60_000 }],
+        'broker down',
+      );
+      const state = await stateOf(seeded.id);
+
+      expect(state.publish_attempts).toBe(1);
+      expect(state.last_error).toBe('broker down');
+      expect(state.published_at).toBeNull();
+      expect(state.poisoned_at).toBeNull();
+      expect(state.next_attempt_at.getTime()).toBeGreaterThan(before + 55_000);
+      expect(state.next_attempt_at.getTime()).toBeLessThan(Date.now() + 65_000);
+    });
+
+    it('gives each event its own wait, and counts again on a second failure', async () => {
+      const ledger = await seedLedger(seedDb);
+      const a = await seedEvent(seedDb, ledger);
+      const other = await seedLedger(seedDb);
+      const b = await seedEvent(seedDb, other);
+
+      await repository.recordFailedAttempts(
+        [
+          { eventId: a.id, delayMs: 10_000 },
+          { eventId: b.id, delayMs: 120_000 },
+        ],
+        'first',
+      );
+      await repository.recordFailedAttempts([{ eventId: a.id, delayMs: 10_000 }], 'second');
+      const [stateA, stateB] = [await stateOf(a.id), await stateOf(b.id)];
+
+      expect(stateA.publish_attempts).toBe(2);
+      expect(stateA.last_error).toBe('second');
+      expect(stateB.publish_attempts).toBe(1);
+      expect(stateB.next_attempt_at.getTime() - stateA.next_attempt_at.getTime()).toBeGreaterThan(
+        90_000,
+      );
+    });
+
+    it('holds the event back, and the later events of its ledger, until the wait is over', async () => {
+      const ledger = await seedLedger(seedDb);
+      const failing = await seedEvent(seedDb, ledger);
+      await seedEvent(seedDb, ledger);
+
+      await repository.recordFailedAttempts([{ eventId: failing.id, delayMs: 60_000 }], 'down');
+
+      expect(await dueOf(ledger)).toEqual([]);
+    });
+
+    it('lets the event go out again after a short wait', async () => {
+      const ledger = await seedLedger(seedDb);
+      const failing = await seedEvent(seedDb, ledger);
+      const behind = await seedEvent(seedDb, ledger);
+
+      await repository.recordFailedAttempts([{ eventId: failing.id, delayMs: 50 }], 'down');
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      expect((await dueOf(ledger)).map((event) => event.id)).toEqual([failing.id, behind.id]);
+    });
+
+    it('cuts an error that is too long, without a NUL and without splitting an emoji', async () => {
+      const ledger = await seedLedger(seedDb);
+      const seeded = await seedEvent(seedDb, ledger);
+      const error = `a\u0000${'😀'.repeat(2_000)}`;
+
+      await repository.recordFailedAttempts([{ eventId: seeded.id, delayMs: 1_000 }], error);
+      const { last_error: stored } = await stateOf(seeded.id);
+
+      expect(Array.from(stored!)).toHaveLength(1_000);
+      expect(stored!.startsWith('a😀')).toBe(true);
+      expect(stored!.endsWith('😀…')).toBe(true);
+    });
+
+    it('keeps an error that fits as it is', async () => {
+      const ledger = await seedLedger(seedDb);
+      const seeded = await seedEvent(seedDb, ledger);
+      const error = 'e'.repeat(1_000);
+
+      await repository.recordFailedAttempts([{ eventId: seeded.id, delayMs: 1_000 }], error);
+
+      expect((await stateOf(seeded.id)).last_error).toBe(error);
+    });
+
+    it('leaves a published event alone', async () => {
+      const ledger = await seedLedger(seedDb);
+      const seeded = await seedEvent(seedDb, ledger, { published: true });
+      const before = await stateOf(seeded.id);
+
+      await repository.recordFailedAttempts([{ eventId: seeded.id, delayMs: 60_000 }], 'late');
+
+      expect(await stateOf(seeded.id)).toEqual(before);
+    });
+
+    it('does nothing for an empty list', async () => {
+      await expect(repository.recordFailedAttempts([], 'x')).resolves.toBeUndefined();
+    });
+  });
+
+  describe('markPoisoned', () => {
+    it('marks the event with the time, counts the attempt and keeps the error', async () => {
+      const ledger = await seedLedger(seedDb);
+      const seeded = await seedEvent(seedDb, ledger);
+
+      await repository.markPoisoned(seeded.id, 'Kafka refused the event (MESSAGE_TOO_LARGE)');
+      const state = await stateOf(seeded.id);
+
+      expect(state.poisoned_at).toBeInstanceOf(Date);
+      expect(state.publish_attempts).toBe(1);
+      expect(state.last_error).toBe('Kafka refused the event (MESSAGE_TOO_LARGE)');
+      expect(state.published_at).toBeNull();
+    });
+
+    it('never returns the event again, and holds back the later events of its ledger', async () => {
+      const ledger = await seedLedger(seedDb);
+      const before = await seedEvent(seedDb, ledger);
+      const poisoned = await seedEvent(seedDb, ledger);
+      await seedEvent(seedDb, ledger);
+
+      await repository.markPoisoned(poisoned.id, 'refused');
+
+      expect((await dueOf(ledger)).map((event) => event.id)).toEqual([before.id]);
+    });
+
+    it('does not touch the other ledgers', async () => {
+      const blocked = await seedLedger(seedDb);
+      const poisoned = await seedEvent(seedDb, blocked);
+      const free = await seedLedger(seedDb);
+      const freeEvent = await seedEvent(seedDb, free);
+
+      await repository.markPoisoned(poisoned.id, 'refused');
+
+      expect((await dueOf(free)).map((event) => event.id)).toEqual([freeEvent.id]);
+    });
+
+    it('cuts an error that is too long', async () => {
+      const ledger = await seedLedger(seedDb);
+      const seeded = await seedEvent(seedDb, ledger);
+
+      await repository.markPoisoned(seeded.id, 'e'.repeat(5_000));
+
+      expect(Array.from((await stateOf(seeded.id)).last_error!)).toHaveLength(1_000);
+    });
+
+    it('leaves a published event alone', async () => {
+      const ledger = await seedLedger(seedDb);
+      const seeded = await seedEvent(seedDb, ledger, { published: true });
+      const before = await stateOf(seeded.id);
+
+      await repository.markPoisoned(seeded.id, 'late');
+
+      expect(await stateOf(seeded.id)).toEqual(before);
     });
   });
 

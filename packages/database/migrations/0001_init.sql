@@ -361,6 +361,7 @@ create table outbox_events (
   publish_attempts integer not null default 0,
   next_attempt_at  timestamptz not null default now(),
   last_error       text,
+  poisoned_at      timestamptz,
 
   unique (organization_id, ledger_id, log_seq),
 
@@ -392,7 +393,19 @@ create table outbox_events (
     check (last_error is null or publish_attempts > 0),
 
   constraint outbox_events_last_error_length
-    check (last_error is null or length(last_error) <= 1000)
+    check (last_error is null or length(last_error) <= 1000),
+
+  constraint outbox_events_poisoned_after_created
+    check (poisoned_at is null or poisoned_at >= created_at),
+
+  constraint outbox_events_poisoned_requires_attempt
+    check (poisoned_at is null or publish_attempts >= 1),
+
+  constraint outbox_events_poisoned_requires_error
+    check (poisoned_at is null or last_error is not null),
+
+  constraint outbox_events_poisoned_not_published
+    check (poisoned_at is null or published_at is null)
 );
 -- Transactional outbox for reliable event publishing. Each event is written
 -- with the log entry of the same change, so (ledger_id, log_seq) names it for
@@ -412,6 +425,12 @@ create table outbox_events (
 -- for its retry, the relay must hold back the later events of that same ledger,
 -- or they would overtake it. Other ledgers go on.
 --
+-- Poison: an event that the broker refuses for good (too large, invalid) would
+-- fail on every retry. The relay marks it with poisoned_at and stops retrying
+-- it. It holds back the later events of its ledger until an operator fixes the
+-- cause and clears poisoned_at (and sets next_attempt_at to now()). Other
+-- ledgers go on. The relay never clears the mark itself.
+--
 -- Cleanup: a published event is needed only until the broker has it (the log
 -- keeps the history), so the relay role may delete published rows, see the
 -- policies and grants below.
@@ -425,6 +444,13 @@ create index idx_outbox_events_published
   on outbox_events (published_at)
   where published_at is not null;
 -- Supports the cleanup of old published events, oldest first.
+
+create index idx_outbox_events_blocking
+  on outbox_events (organization_id, ledger_id, id)
+  where published_at is null and publish_attempts > 0;
+-- Supports the check that an event is not behind an earlier event of its
+-- ledger that waits for a retry or is poisoned. Only an event that failed at
+-- least once can wait, so the index stays small (it holds only failing events).
 
 
 -- ---------- idempotency_keys ---------------------------------------------
@@ -964,6 +990,9 @@ comment on column outbox_events.next_attempt_at is
 comment on column outbox_events.last_error is
   'Error of the last failed attempt, at most 1000 characters (the relay cuts it).';
 
+comment on column outbox_events.poisoned_at is
+  'Set when the broker refused the event for good. The relay stops retrying it and holds back the later events of its ledger. An operator clears it after fixing the cause.';
+
 comment on column outbox_events.aggregate_type is
   'Aggregate type name, e.g. transaction, account, ledger.';
 
@@ -1035,5 +1064,5 @@ grant update (request_hash, transaction_id, created_at, expires_at)
 -- events. The row rules are the outbox_events_relay_* policies. It gets no
 -- access to any other table, and cannot change what an event says.
 grant select, delete on outbox_events to ledger_relay;
-grant update (published_at, publish_attempts, next_attempt_at, last_error)
+grant update (published_at, publish_attempts, next_attempt_at, last_error, poisoned_at)
   on outbox_events to ledger_relay;

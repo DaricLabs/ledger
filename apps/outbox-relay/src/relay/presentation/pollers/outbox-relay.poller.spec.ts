@@ -1,7 +1,13 @@
 import { Logger } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { Env } from '../../../core/config/env.config.js';
-import type { PublishOutboxBatchUseCase } from '../../application/use-cases/publish-outbox-batch.use-case.js';
+import type {
+  IPublishBatchResult,
+  PublishOutboxBatchUseCase,
+} from '../../application/use-cases/publish-outbox-batch.use-case.js';
+import { EventRejectedError } from '../../domain/errors/event-rejected.error.js';
+import { PublishFailedError } from '../../domain/errors/publish-failed.error.js';
+import type { IRelayEvent } from '../../domain/types/relay-event.type.js';
 import { OutboxRelayPoller } from './outbox-relay.poller.js';
 
 interface IPollerSettings {
@@ -11,8 +17,27 @@ interface IPollerSettings {
   shutdownGraceMs?: number;
 }
 
+/** A run that read and published `n` events and failed nowhere. */
+function ran(n: number): IPublishBatchResult {
+  return { read: n, published: n };
+}
+
+const poisonedEvent: IRelayEvent = {
+  id: '42',
+  organizationId: 'org-1',
+  ledgerId: 'ledger-1',
+  logSeq: '7',
+  aggregateType: 'transaction',
+  aggregateId: 'tx-7',
+  eventType: 'ledger.transaction.created',
+  eventVersion: 1,
+  payload: {},
+  createdAt: new Date('2026-12-12T10:00:00Z'),
+  publishAttempts: 0,
+};
+
 describe('OutboxRelayPoller', () => {
-  const execute = vi.fn<(batchSize: number, signal: AbortSignal) => Promise<number>>();
+  const execute = vi.fn<(batchSize: number, signal: AbortSignal) => Promise<IPublishBatchResult>>();
   const publishBatch = { execute } as unknown as PublishOutboxBatchUseCase;
   let poller: OutboxRelayPoller | undefined;
   let warn: ReturnType<typeof vi.spyOn>;
@@ -31,9 +56,11 @@ describe('OutboxRelayPoller', () => {
   }
 
   /** A publish that never ends by itself: it only rejects when its signal aborts. */
-  function hang(signals: AbortSignal[] = []): (n: number, signal: AbortSignal) => Promise<number> {
+  function hang(
+    signals: AbortSignal[] = [],
+  ): (n: number, signal: AbortSignal) => Promise<IPublishBatchResult> {
     return (_batchSize, signal) =>
-      new Promise<number>((_resolve, reject) => {
+      new Promise<IPublishBatchResult>((_resolve, reject) => {
         signals.push(signal);
         signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       });
@@ -41,7 +68,7 @@ describe('OutboxRelayPoller', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    execute.mockResolvedValue(0);
+    execute.mockResolvedValue(ran(0));
     vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
     vi.spyOn(Logger.prototype, 'debug').mockImplementation(() => {});
     warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
@@ -55,7 +82,7 @@ describe('OutboxRelayPoller', () => {
   });
 
   it('runs again at once while batches are full, and then waits', async () => {
-    execute.mockResolvedValueOnce(3).mockResolvedValueOnce(3).mockResolvedValue(1);
+    execute.mockResolvedValueOnce(ran(3)).mockResolvedValueOnce(ran(3)).mockResolvedValue(ran(1));
     // The wait is a minute: if the poller waited after a full batch, the test would time out.
     const relay = createPoller({ intervalMs: 60_000, batchSize: 3 });
 
@@ -76,7 +103,7 @@ describe('OutboxRelayPoller', () => {
   });
 
   it('logs a failed run with the error as a field, and tries again', async () => {
-    execute.mockRejectedValueOnce(new Error('broker down')).mockResolvedValue(0);
+    execute.mockRejectedValueOnce(new Error('broker down')).mockResolvedValue(ran(0));
     const relay = createPoller({ batchSize: 100 });
 
     relay.onApplicationBootstrap();
@@ -100,6 +127,59 @@ describe('OutboxRelayPoller', () => {
     expect(execute).toHaveBeenCalledTimes(1);
   });
 
+  it('logs a failed publish that was recorded for a retry, and waits the interval', async () => {
+    const failure = new PublishFailedError('broker down');
+    execute.mockResolvedValue({ read: 100, published: 0, failure }); // a full batch, but it failed
+    const relay = createPoller({ intervalMs: 60_000, batchSize: 100 });
+
+    relay.onApplicationBootstrap();
+    await vi.waitFor(() => expect(error).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(error.mock.calls[0]?.[0]).toMatchObject({ err: failure, batchSize: 100 });
+    expect(execute).toHaveBeenCalledTimes(1); // no hot loop against a broker that is down
+  });
+
+  it('raises an alert for a poisoned event, with what an operator needs, and goes on at once', async () => {
+    const failure = new EventRejectedError('42', 'Kafka refused the event (MESSAGE_TOO_LARGE)');
+    execute
+      .mockResolvedValueOnce({ read: 3, published: 1, poisoned: poisonedEvent, failure })
+      .mockResolvedValue(ran(0));
+    // The wait is a minute: a second run proves that the poller did not wait after the poison.
+    const relay = createPoller({ intervalMs: 60_000, batchSize: 3 });
+
+    relay.onApplicationBootstrap();
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error.mock.calls[0]?.[0]).toEqual({
+      err: failure,
+      eventId: '42',
+      organizationId: 'org-1',
+      ledgerId: 'ledger-1',
+      logSeq: '7',
+      eventType: 'ledger.transaction.created',
+    });
+    expect(String(error.mock.calls[0]?.[1])).toContain('poisoned');
+  });
+
+  it('logs a failure that was cut short by a shutdown abort as a warning', async () => {
+    const signals: AbortSignal[] = [];
+    execute.mockImplementation(async (_batchSize, signal) => {
+      signals.push(signal);
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+      return { read: 1, published: 0, failure: new PublishFailedError('aborted') };
+    });
+    const relay = createPoller({ shutdownGraceMs: 30 });
+    relay.onApplicationBootstrap();
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+
+    await relay.beforeApplicationShutdown();
+
+    expect(error).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalled();
+  });
+
   it('aborts a publish that takes too long, logs it, and tries again', async () => {
     execute.mockImplementation(hang());
     const relay = createPoller({ publishTimeoutMs: 1_000 });
@@ -117,9 +197,9 @@ describe('OutboxRelayPoller', () => {
     let finishRun!: (published: number) => void;
     execute.mockImplementationOnce(
       (_batchSize, signal) =>
-        new Promise<number>((resolve) => {
+        new Promise<IPublishBatchResult>((resolve) => {
           signals.push(signal);
-          finishRun = resolve;
+          finishRun = (published) => resolve(ran(published));
         }),
     );
     const relay = createPoller({ shutdownGraceMs: 1_000 });

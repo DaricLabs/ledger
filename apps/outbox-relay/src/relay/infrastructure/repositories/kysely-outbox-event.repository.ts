@@ -1,10 +1,13 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type LedgerDatabase } from '@ledger/database/storage';
 import { KYSELY_DB } from '../../../core/database/database.constant.js';
-import type { IOutboxEventRepository } from '../../application/ports/outbox-event-repository.port.js';
+import type {
+  IOutboxEventRepository,
+  IScheduledRetry,
+} from '../../application/ports/outbox-event-repository.port.js';
 import type { IRelayEvent } from '../../domain/types/relay-event.type.js';
 
-/** The `outbox_events` columns the entity is built from. */
+/** The `outbox_events` columns the event is built from. */
 const EVENT_COLUMNS = [
   'id',
   'organization_id',
@@ -16,7 +19,11 @@ const EVENT_COLUMNS = [
   'event_version',
   'payload',
   'created_at',
+  'publish_attempts',
 ] as const;
+
+/** The most characters `last_error` holds (the table check `outbox_events_last_error_length`). */
+const MAX_ERROR_LENGTH = 1_000;
 
 /**
  * Reads and updates `outbox_events` as the `ledger_relay` role.
@@ -30,14 +37,40 @@ export class KyselyOutboxEventRepository implements IOutboxEventRepository {
   constructor(@Inject(KYSELY_DB) private readonly db: LedgerDatabase) {}
 
   async findDue(limit: number): Promise<IRelayEvent[]> {
-    // The partial index `idx_outbox_events_unpublished` serves this exact
-    // filter and order, so the read stays cheap however many published rows exist.
+    // `idx_outbox_events_unpublished` serves the filter and the order, so the read stays
+    // cheap however many published rows exist. The `not exists` finds an earlier event of
+    // the same ledger that is poisoned or waiting for its retry (only an event that failed
+    // before can be one: that is the `publish_attempts > 0`, which lets the small partial
+    // index `idx_outbox_events_blocking` answer it). The events of a held back ledger are
+    // still walked and dropped one by one, so a ledger left poisoned for long makes every
+    // read a little slower: poison must be fixed, not ignored.
     const rows = await this.db
-      .selectFrom('outbox_events')
-      .select(EVENT_COLUMNS)
-      .where('published_at', 'is', null)
-      .where('next_attempt_at', '<=', sql<Date>`now()`)
-      .orderBy('id', 'asc')
+      .selectFrom('outbox_events as event')
+      .select(EVENT_COLUMNS.map((column) => `event.${column}` as const))
+      .where('event.published_at', 'is', null)
+      .where('event.poisoned_at', 'is', null)
+      .where('event.next_attempt_at', '<=', sql<Date>`now()`)
+      .where((event) =>
+        event.not(
+          event.exists(
+            event
+              .selectFrom('outbox_events as earlier')
+              .select(sql.lit(1).as('held_back'))
+              .whereRef('earlier.organization_id', '=', 'event.organization_id')
+              .whereRef('earlier.ledger_id', '=', 'event.ledger_id')
+              .whereRef('earlier.id', '<', 'event.id')
+              .where('earlier.published_at', 'is', null)
+              .where('earlier.publish_attempts', '>', 0)
+              .where((earlier) =>
+                earlier.or([
+                  earlier('earlier.poisoned_at', 'is not', null),
+                  earlier('earlier.next_attempt_at', '>', sql<Date>`now()`),
+                ]),
+              ),
+          ),
+        ),
+      )
+      .orderBy('event.id', 'asc')
       .limit(limit)
       .execute();
 
@@ -53,6 +86,7 @@ export class KyselyOutboxEventRepository implements IOutboxEventRepository {
       // The `json_obj` column type only allows a JSON object, the generated type is wider.
       payload: row.payload as Record<string, unknown>,
       createdAt: row.created_at,
+      publishAttempts: row.publish_attempts,
     }));
   }
 
@@ -72,4 +106,50 @@ export class KyselyOutboxEventRepository implements IOutboxEventRepository {
       .where('published_at', 'is', null)
       .execute();
   }
+
+  async recordFailedAttempts(retries: readonly IScheduledRetry[], error: string): Promise<void> {
+    if (retries.length === 0) {
+      return;
+    }
+    // One statement for all events: each one has its own wait, so the ids and the waits are
+    // two arrays that `unnest` turns into rows. The time is the database's, like `findDue`.
+    await sql`
+      update outbox_events as event
+      set publish_attempts = event.publish_attempts + 1,
+          next_attempt_at = now() + retry.delay_ms * interval '1 millisecond',
+          last_error = ${toStoredError(error)}
+      from unnest(
+        ${retries.map((retry) => retry.eventId)}::bigint[],
+        ${retries.map((retry) => retry.delayMs)}::integer[]
+      ) as retry(id, delay_ms)
+      where event.id = retry.id and event.published_at is null
+    `.execute(this.db);
+  }
+
+  async markPoisoned(id: string, error: string): Promise<void> {
+    await this.db
+      .updateTable('outbox_events')
+      .set({
+        poisoned_at: sql<Date>`now()`,
+        publish_attempts: sql<number>`publish_attempts + 1`,
+        last_error: toStoredError(error),
+      })
+      .where('id', '=', id)
+      .where('published_at', 'is', null)
+      .execute();
+  }
+}
+
+/**
+ * Makes an error text fit `last_error`: no NUL (Postgres text cannot hold one), and at most
+ * {@link MAX_ERROR_LENGTH} characters, counted like Postgres does (code points, not UTF-16
+ * units), so a cut never splits an emoji. A cut text ends with an ellipsis.
+ */
+function toStoredError(error: string): string {
+  // Bounds the work for a huge text: 4 units per code point is the most it can take.
+  const characters = Array.from(error.replaceAll('\0', '').slice(0, MAX_ERROR_LENGTH * 4));
+  if (characters.length <= MAX_ERROR_LENGTH) {
+    return characters.join('');
+  }
+  return `${characters.slice(0, MAX_ERROR_LENGTH - 1).join('')}…`;
 }
