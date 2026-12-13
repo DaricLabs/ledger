@@ -1,7 +1,10 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { ConfigService } from '@nestjs/config';
+import { ResponseError, TimeoutError } from '@platformatic/kafka';
 import type { Env } from '../../../core/config/env.config.js';
 import type { KafkaProducer } from '../../../core/kafka/kafka-producer.config.js';
+import { EventRejectedError } from '../../domain/errors/event-rejected.error.js';
+import { PublishFailedError } from '../../domain/errors/publish-failed.error.js';
 import type { IRelayEvent } from '../../domain/types/relay-event.type.js';
 import { KafkaEventPublisher } from './kafka-event-publisher.adapter.js';
 
@@ -32,8 +35,30 @@ function event(overrides: Partial<IRelayEvent> = {}): IRelayEvent {
     eventVersion: 1,
     payload: { amount: '100', metadata: { note: 'x' } },
     createdAt: new Date('2026-12-07T10:00:00.000Z'),
+    publishAttempts: 0,
     ...overrides,
   };
+}
+
+/** A broker refusal, built like the client builds it: a response error that holds the protocol error. */
+function brokerError(code: number): ResponseError {
+  return new ResponseError(0, 12, { '/topics/0/partitions/0': [code, null] }, {});
+}
+const MESSAGE_TOO_LARGE = 10;
+const RECORD_LIST_TOO_LARGE = 18;
+const INVALID_RECORD = 87;
+const UNKNOWN_TOPIC_OR_PARTITION = 3;
+const NOT_ENOUGH_REPLICAS = 19;
+const TOPIC_AUTHORIZATION_FAILED = 29;
+
+/** What `publish` rejected with, as an error to look at. */
+async function failureOf(publishing: Promise<void>): Promise<PublishFailedError> {
+  const error: unknown = await publishing.then(
+    () => undefined,
+    (rejected: unknown) => rejected,
+  );
+  expect(error).toBeInstanceOf(PublishFailedError);
+  return error as PublishFailedError;
 }
 
 /** An event whose payload is about `characters` characters of text. */
@@ -117,18 +142,25 @@ describe('KafkaEventPublisher', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('rejects with the error of the producer', async () => {
-    send.mockRejectedValue(new Error('broker down'));
+  it('rejects with a PublishFailedError that keeps the error of the producer as its cause', async () => {
+    const original = new Error('broker down');
+    send.mockRejectedValue(original);
 
-    await expect(publisher.publish([event()], new AbortController().signal)).rejects.toThrow(
-      'broker down',
-    );
+    const failure = await failureOf(publisher.publish([event()], new AbortController().signal));
+
+    expect(failure).not.toBeInstanceOf(EventRejectedError);
+    expect(failure.message).toBe('Kafka publish failed: broker down');
+    expect(failure.cause).toBe(original);
+    expect(failure.storedEventIds).toEqual([]);
   });
 
   it('rejects at once when the signal is already aborted, without sending', async () => {
     const reason = new Error('shutting down');
 
-    await expect(publisher.publish([event()], AbortSignal.abort(reason))).rejects.toBe(reason);
+    const failure = await failureOf(publisher.publish([event()], AbortSignal.abort(reason)));
+
+    expect(failure.cause).toBe(reason);
+    expect(failure.storedEventIds).toEqual([]);
     expect(send).not.toHaveBeenCalled();
   });
 
@@ -145,7 +177,7 @@ describe('KafkaEventPublisher', () => {
     const publishing = publisher.publish([event()], controller.signal);
     controller.abort(reason);
 
-    await expect(publishing).rejects.toBe(reason);
+    expect((await failureOf(publishing)).cause).toBe(reason);
     failSend(new Error('send gave up later')); // the background send ends: must not throw anywhere
     await new Promise((resolve) => setImmediate(resolve));
   });
@@ -271,10 +303,10 @@ describe('KafkaEventPublisher', () => {
       send.mockRejectedValueOnce(new Error('message too large'));
       const batch = [1, 2, 3, 4, 5].map((id) => bigEvent(id, 1_000));
 
-      await expect(limited.publish(batch, new AbortController().signal)).rejects.toThrow(
-        'message too large',
-      );
+      const failure = await failureOf(limited.publish(batch, new AbortController().signal));
 
+      expect(failure.message).toContain('message too large');
+      expect(failure.storedEventIds).toEqual(['1', '2']); // the first send is stored
       expect(send).toHaveBeenCalledTimes(2);
     });
 
@@ -287,9 +319,110 @@ describe('KafkaEventPublisher', () => {
       });
       const batch = [1, 2, 3, 4].map((id) => bigEvent(id, 1_000));
 
-      await expect(limited.publish(batch, controller.signal)).rejects.toBe(reason);
+      const failure = await failureOf(limited.publish(batch, controller.signal));
 
+      expect(failure.cause).toBe(reason);
+      expect(failure.storedEventIds).toEqual(['1', '2']); // the send that finished is reported
       expect(send).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('what it reports when the broker refuses', () => {
+    const limited = publisherWith(3_000); // two 1,000-character events per send
+
+    it.each([
+      ['MESSAGE_TOO_LARGE', MESSAGE_TOO_LARGE],
+      ['RECORD_LIST_TOO_LARGE', RECORD_LIST_TOO_LARGE],
+      ['INVALID_RECORD', INVALID_RECORD],
+    ])('blames a single event refused with %s', async (name, code) => {
+      send.mockRejectedValue(brokerError(code));
+
+      const failure = await failureOf(
+        publisher.publish([event({ id: '9' })], new AbortController().signal),
+      );
+
+      expect(failure).toBeInstanceOf(EventRejectedError);
+      expect((failure as EventRejectedError).eventId).toBe('9');
+      expect(failure.message).toContain(name); // the operator sees the broker error name
+      expect(failure.storedEventIds).toEqual([]);
+    });
+
+    it('finds the refused event of a group by sending its events one by one, in order', async () => {
+      send.mockResolvedValueOnce({ offsets: [] }); // the group [1, 2]
+      send.mockRejectedValueOnce(brokerError(MESSAGE_TOO_LARGE)); // the group [3, 4] is refused
+      send.mockResolvedValueOnce({ offsets: [] }); // 3 alone is stored
+      send.mockRejectedValueOnce(brokerError(MESSAGE_TOO_LARGE)); // 4 alone is refused
+      const batch = [1, 2, 3, 4, 5].map((id) => bigEvent(id, 1_000));
+
+      const failure = await failureOf(limited.publish(batch, new AbortController().signal));
+
+      expect(sentIds()).toEqual([['1', '2'], ['3', '4'], ['3'], ['4']]);
+      expect(failure).toBeInstanceOf(EventRejectedError);
+      expect((failure as EventRejectedError).eventId).toBe('4');
+      expect(failure.storedEventIds).toEqual(['1', '2', '3']); // 5 was never sent
+    });
+
+    it('stores a refused group when each of its events is accepted alone, and goes on', async () => {
+      send.mockResolvedValueOnce({ offsets: [] }); // the group [1, 2]
+      send.mockRejectedValueOnce(brokerError(MESSAGE_TOO_LARGE)); // the group [3, 4] is too big together
+      const batch = [1, 2, 3, 4, 5].map((id) => bigEvent(id, 1_000));
+
+      await limited.publish(batch, new AbortController().signal);
+
+      expect(sentIds()).toEqual([['1', '2'], ['3', '4'], ['3'], ['4'], ['5']]);
+    });
+
+    it('does not blame an event when a send fails while it looks for the refused one', async () => {
+      send.mockRejectedValueOnce(brokerError(MESSAGE_TOO_LARGE)); // the group [1, 2]
+      send.mockResolvedValueOnce({ offsets: [] }); // 1 alone is stored
+      send.mockRejectedValueOnce(new TimeoutError('Producing messages timed out after 30000 ms.'));
+      const batch = [1, 2, 3].map((id) => bigEvent(id, 1_000));
+
+      const failure = await failureOf(limited.publish(batch, new AbortController().signal));
+
+      expect(failure).not.toBeInstanceOf(EventRejectedError);
+      expect(failure.storedEventIds).toEqual(['1']);
+    });
+
+    it.each([
+      ['UNKNOWN_TOPIC_OR_PARTITION', UNKNOWN_TOPIC_OR_PARTITION],
+      ['NOT_ENOUGH_REPLICAS', NOT_ENOUGH_REPLICAS],
+      ['TOPIC_AUTHORIZATION_FAILED', TOPIC_AUTHORIZATION_FAILED],
+    ])(
+      'does not blame the event for %s: the setup or the broker is at fault',
+      async (name, code) => {
+        send.mockRejectedValue(brokerError(code));
+
+        const failure = await failureOf(publisher.publish([event()], new AbortController().signal));
+
+        expect(failure).not.toBeInstanceOf(EventRejectedError);
+        expect(failure.message).toContain(name);
+        expect(send).toHaveBeenCalledOnce(); // no search for a guilty event
+      },
+    );
+
+    it('does not blame the event for a timeout of the client', async () => {
+      send.mockRejectedValue(new TimeoutError('Producing messages timed out after 30000 ms.'));
+
+      const failure = await failureOf(publisher.publish([event()], new AbortController().signal));
+
+      expect(failure).not.toBeInstanceOf(EventRejectedError);
+    });
+
+    it('finds a refusal inside the cause of another error', async () => {
+      send.mockRejectedValue(new Error('send failed', { cause: brokerError(MESSAGE_TOO_LARGE) }));
+
+      const failure = await failureOf(publisher.publish([event()], new AbortController().signal));
+
+      expect(failure).toBeInstanceOf(EventRejectedError);
+    });
+
+    it('survives an error that is not an Error', async () => {
+      send.mockRejectedValue('boom');
+
+      const failure = await failureOf(publisher.publish([event()], new AbortController().signal));
+
+      expect(failure.message).toBe('Kafka publish failed: boom');
     });
   });
 });

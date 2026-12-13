@@ -25,4 +25,6 @@ export interface IRelayEvent {
   readonly eventVersion: number;
   readonly payload: Readonly<Record<string, unknown>>;
   readonly createdAt: Date;
+  /** How many times publishing this event failed so far. 0 for an event never tried. Not sent to consumers. */
+  readonly publishAttempts: number;
 }

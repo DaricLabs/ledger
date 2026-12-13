@@ -12,6 +12,8 @@ import {
   createKafkaProducer,
   type KafkaProducer,
 } from '../../../core/kafka/kafka-producer.config.js';
+import { EventRejectedError } from '../../domain/errors/event-rejected.error.js';
+import { PublishFailedError } from '../../domain/errors/publish-failed.error.js';
 import type { IRelayEvent } from '../../domain/types/relay-event.type.js';
 import { KafkaEventPublisher } from './kafka-event-publisher.adapter.js';
 
@@ -44,6 +46,7 @@ function event(
     eventVersion: 1,
     payload,
     createdAt: new Date('2026-12-07T10:00:00.000Z'),
+    publishAttempts: 0,
   };
 }
 
@@ -161,19 +164,26 @@ describe('KafkaEventPublisher (with Kafka)', () => {
       configFor(`relay-test.missing.${randomUUID()}`),
     );
 
-    await expect(
-      missing.publish([event(randomUUID(), 1)], new AbortController().signal),
-    ).rejects.toThrow();
+    // A missing topic is a setup problem, not the fault of the event: it must not poison a ledger.
+    const failure = await missing
+      .publish([event(randomUUID(), 1)], new AbortController().signal)
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(PublishFailedError);
+    expect(failure).not.toBeInstanceOf(EventRejectedError);
   }, 60_000);
 
   it('rejects an event above the broker limit: it cannot be cut, so it goes alone and is refused', async () => {
     const ledgerId = randomUUID();
 
-    await expect(
-      publisher.publish(
-        [event(ledgerId, 1, { blob: 'x'.repeat(2 * 1024 * 1024) })],
-        new AbortController().signal,
-      ),
-    ).rejects.toThrow();
+    const huge = event(ledgerId, 1, { blob: 'x'.repeat(2 * 1024 * 1024) });
+
+    const failure = await publisher
+      .publish([huge], new AbortController().signal)
+      .catch((error: unknown) => error);
+
+    // The refusal comes from the event itself, so it is named: the relay poisons it.
+    expect(failure).toBeInstanceOf(EventRejectedError);
+    expect((failure as EventRejectedError).eventId).toBe(huge.id);
   }, 60_000);
 });

@@ -59,7 +59,13 @@ const EXPECTED_RUNTIME_ACCESS: Record<string, ExpectedAccess> = {
 const EXPECTED_RELAY_ACCESS: Record<string, ExpectedAccess> = {
   outbox_events: {
     table: ['SELECT', 'DELETE'],
-    updatableColumns: ['last_error', 'next_attempt_at', 'publish_attempts', 'published_at'],
+    updatableColumns: [
+      'last_error',
+      'next_attempt_at',
+      'poisoned_at',
+      'publish_attempts',
+      'published_at',
+    ],
   },
 };
 

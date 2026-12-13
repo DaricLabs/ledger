@@ -161,6 +161,10 @@ export interface OutboxEvents {
   next_attempt_at: Generated<Timestamp>;
   organization_id: string;
   payload: Json;
+  /**
+   * Set when the broker refused the event for good. The relay stops retrying it and holds back the later events of its ledger. An operator clears it after fixing the cause.
+   */
+  poisoned_at: Timestamp | null;
   publish_attempts: Generated<number>;
   published_at: Timestamp | null;
 }

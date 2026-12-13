@@ -153,6 +153,7 @@ export async function insertOutboxEvent(
     published_at: Date | null;
     next_attempt_at: Date;
     last_error: string | null;
+    poisoned_at: Date | null;
   }> = {},
 ): Promise<number> {
   const logSeq = values.log_seq ?? (await insertLog(trx, organizationId, ledgerId));

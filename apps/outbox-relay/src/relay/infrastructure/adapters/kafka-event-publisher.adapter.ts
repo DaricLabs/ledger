@@ -5,15 +5,27 @@ import type { Env } from '../../../core/config/env.config.js';
 import { KAFKA_PRODUCER } from '../../../core/kafka/kafka.constant.js';
 import type { KafkaProducer } from '../../../core/kafka/kafka-producer.config.js';
 import type { IEventPublisher } from '../../application/ports/event-publisher.port.js';
+import { EventRejectedError } from '../../domain/errors/event-rejected.error.js';
+import { PublishFailedError } from '../../domain/errors/publish-failed.error.js';
 import type { IRelayEvent } from '../../domain/types/relay-event.type.js';
 
 type KafkaMessage = MessageToProduce<string, string, string, string>;
 
-/** A message ready to send, with its estimated size in a Kafka record batch. */
+/** A message ready to send, with the id of its event and its estimated size in a Kafka record batch. */
 interface IPreparedMessage {
+  readonly eventId: string;
   readonly message: KafkaMessage;
   readonly bytes: number;
 }
+
+/**
+ * The broker errors that blame the event itself: sending it again, alone or later, fails again.
+ * It is a short list on purpose. An error that is not here (no topic, no permission, a broker
+ * or a leader that is gone) says nothing about the event, and must never block its ledger.
+ * `CORRUPT_MESSAGE` is not here either: the broker also uses it for a damaged request, which
+ * passes on a retry.
+ */
+const REFUSED_FOR_GOOD = ['MESSAGE_TOO_LARGE', 'RECORD_LIST_TOO_LARGE', 'INVALID_RECORD'] as const;
 
 /**
  * What a record costs on top of its key, value and headers: the length, attributes,
@@ -45,6 +57,13 @@ const RECORD_OVERHEAD_BYTES = 64;
  * replicas (`acks=all`). If one fails, the next ones are not started, and the earlier ones
  * stay stored; the relay sends the whole batch again (at-least-once, see {@link IEventPublisher}).
  *
+ * When a `send` fails, the publisher says what it knows (see {@link IEventPublisher}): the
+ * events of the groups that were stored before it, so the relay does not send them again, and
+ * whether the broker refused an event for good. A refusal names no event, so the publisher finds
+ * it: a refused group of one event is that event, and a refused group of several is sent again
+ * event by event, in order, until one is refused alone. If every one is accepted alone, the group
+ * was only too big together, and it is stored. Only the refusals in {@link REFUSED_FOR_GOOD} count.
+ *
  * Every `send` also has a `sendTimeout` that ends when the relay's own timeout ends
  * (`RELAY_PUBLISH_TIMEOUT_MS`, counted from the start of `publish`). The client cannot cancel
  * a request that is in flight, but with this timeout it drops a send that is still waiting in its
@@ -71,23 +90,69 @@ export class KafkaEventPublisher implements IEventPublisher {
     if (events.length === 0) {
       return;
     }
-    signal.throwIfAborted();
 
     const deadline = performance.now() + this.publishTimeoutMs;
-    const chunks = groupByBytes(
-      events.map((event) => this.toMessage(event)),
-      this.maxBatchBytes,
-    );
-    for (const messages of chunks) {
+    const stored: string[] = []; // grows as the groups are stored, so a failure can report it
+    try {
       signal.throwIfAborted();
-      const sending = this.producer.send({
-        messages,
-        acks: ProduceAcks.ALL,
-        // What is left of the publish time, so the client gives up when the relay stops waiting.
-        sendTimeout: Math.max(1, Math.ceil(deadline - performance.now())),
-      });
-      await rejectWhenAborted(sending, signal);
+      const groups = groupByBytes(
+        events.map((event) => this.toMessage(event)),
+        this.maxBatchBytes,
+      );
+      for (const group of groups) {
+        signal.throwIfAborted();
+        await this.sendGroup(group, deadline, signal, stored);
+      }
+    } catch (error) {
+      throw toPublishError(error, stored);
     }
+  }
+
+  /** Sends one group, and adds the ids of its events to `stored` as they are stored. */
+  private async sendGroup(
+    group: readonly IPreparedMessage[],
+    deadline: number,
+    signal: AbortSignal,
+    stored: string[],
+  ): Promise<void> {
+    try {
+      await this.send(group, deadline, signal);
+      stored.push(...group.map((item) => item.eventId));
+      return;
+    } catch (error) {
+      if (!isRefusedForGood(error)) {
+        throw error;
+      }
+      const [only] = group;
+      if (group.length === 1 && only !== undefined) {
+        throw rejection(only, error, stored);
+      }
+    }
+
+    // The broker refused the group but not which event, so find it: one by one, in order.
+    for (const item of group) {
+      signal.throwIfAborted();
+      try {
+        await this.send([item], deadline, signal);
+        stored.push(item.eventId);
+      } catch (error) {
+        throw isRefusedForGood(error) ? rejection(item, error, stored) : error;
+      }
+    }
+  }
+
+  private async send(
+    messages: readonly IPreparedMessage[],
+    deadline: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const sending = this.producer.send({
+      messages: messages.map((item) => item.message),
+      acks: ProduceAcks.ALL,
+      // What is left of the publish time, so the client gives up when the relay stops waiting.
+      sendTimeout: Math.max(1, Math.ceil(deadline - performance.now())),
+    });
+    await rejectWhenAborted(sending, signal);
   }
 
   private toMessage(event: IRelayEvent): IPreparedMessage {
@@ -113,7 +178,7 @@ export class KafkaEventPublisher implements IEventPublisher {
     for (const [name, headerValue] of Object.entries(headers)) {
       bytes += Buffer.byteLength(name) + Buffer.byteLength(headerValue);
     }
-    return { message: { topic: this.topic, key, value, headers }, bytes };
+    return { eventId: event.id, message: { topic: this.topic, key, value, headers }, bytes };
   }
 }
 
@@ -123,18 +188,21 @@ export class KafkaEventPublisher implements IEventPublisher {
  * closed when the next message would not fit, so a message bigger than `maxBytes` ends up
  * alone in its group, never dropped or split.
  */
-function groupByBytes(messages: readonly IPreparedMessage[], maxBytes: number): KafkaMessage[][] {
-  const groups: KafkaMessage[][] = [];
-  let group: KafkaMessage[] = [];
+function groupByBytes(
+  messages: readonly IPreparedMessage[],
+  maxBytes: number,
+): IPreparedMessage[][] {
+  const groups: IPreparedMessage[][] = [];
+  let group: IPreparedMessage[] = [];
   let groupBytes = 0;
-  for (const { message, bytes } of messages) {
-    if (group.length > 0 && groupBytes + bytes > maxBytes) {
+  for (const item of messages) {
+    if (group.length > 0 && groupBytes + item.bytes > maxBytes) {
       groups.push(group);
       group = [];
       groupBytes = 0;
     }
-    group.push(message);
-    groupBytes += bytes;
+    group.push(item);
+    groupBytes += item.bytes;
   }
   groups.push(group); // never empty: `publish` returns early for an empty batch
   return groups;
@@ -155,4 +223,63 @@ function rejectWhenAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise
       .then(resolve, reject) // after an abort, this settles an already rejected promise: no effect
       .finally(() => signal.removeEventListener('abort', onAbort));
   });
+}
+
+/** True if the broker refused the request because of the event itself (see {@link REFUSED_FOR_GOOD}). */
+function isRefusedForGood(error: unknown): boolean {
+  // The client's own `findErrorBy` only looks inside the client's errors, so an error that
+  // another layer wrapped would be missed. This walk looks inside any error.
+  const apiIds = collectApiIds(error, new Set());
+  return REFUSED_FOR_GOOD.some((apiId) => apiIds.includes(apiId));
+}
+
+function rejection(
+  item: IPreparedMessage,
+  cause: unknown,
+  stored: readonly string[],
+): EventRejectedError {
+  return new EventRejectedError(item.eventId, `Kafka refused the event: ${describe(cause)}`, {
+    storedEventIds: [...stored],
+    cause,
+  });
+}
+
+/** What `publish` rejects with: the failure, with the events stored before it. */
+function toPublishError(error: unknown, stored: readonly string[]): PublishFailedError {
+  if (error instanceof PublishFailedError) {
+    return error;
+  }
+  return new PublishFailedError(`Kafka publish failed: ${describe(error)}`, {
+    storedEventIds: [...stored],
+    cause: error,
+  });
+}
+
+/**
+ * The message of an error, with the names of the broker errors inside it. The top-level message of
+ * a failed request is generic ("Received response with error while executing API Produce"), and
+ * the name of the broker error (`NOT_ENOUGH_REPLICAS`, `MESSAGE_TOO_LARGE`) is what tells an
+ * operator what is wrong. The result goes into `last_error`, which cuts it if it is too long.
+ */
+function describe(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return String(error);
+  }
+  const apiIds = [...new Set(collectApiIds(error, new Set()))];
+  return apiIds.length === 0 ? error.message : `${error.message} (${apiIds.join(', ')})`;
+}
+
+/** The `apiId` of every broker error inside `error`, looking into the errors it groups and its causes. */
+function collectApiIds(error: unknown, seen: Set<unknown>): string[] {
+  if (!(error instanceof Error) || seen.has(error)) {
+    return [];
+  }
+  seen.add(error);
+  const own = (error as { apiId?: unknown }).apiId;
+  const ids = typeof own === 'string' ? [own] : [];
+  const nested = error instanceof AggregateError ? error.errors : [];
+  return [...nested, error.cause].reduce<string[]>(
+    (all, inner) => [...all, ...collectApiIds(inner, seen)],
+    ids,
+  );
 }

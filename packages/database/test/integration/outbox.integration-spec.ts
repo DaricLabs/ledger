@@ -95,6 +95,35 @@ describe('outbox_events', () => {
       { last_error: 'e'.repeat(1001), publish_attempts: 1 },
       'outbox_events_last_error_length',
     ],
+    [
+      'poisoned without an attempt',
+      { poisoned_at: new Date(Date.now() + 3_600_000), last_error: 'refused' },
+      'outbox_events_last_error_requires_attempt',
+    ],
+    [
+      'poisoned without an error',
+      { poisoned_at: new Date(Date.now() + 3_600_000), publish_attempts: 1 },
+      'outbox_events_poisoned_requires_error',
+    ],
+    [
+      'poisoned and published',
+      {
+        poisoned_at: new Date(Date.now() + 3_600_000),
+        published_at: new Date(Date.now() + 3_600_000),
+        publish_attempts: 1,
+        last_error: 'refused',
+      },
+      'outbox_events_poisoned_not_published',
+    ],
+    [
+      'poisoned before it was created',
+      {
+        poisoned_at: new Date(Date.now() - 3_600_000),
+        publish_attempts: 1,
+        last_error: 'refused',
+      },
+      'outbox_events_poisoned_after_created',
+    ],
     ['an empty aggregate_id', { aggregate_id: '' }, 'outbox_events_aggregate_id_length'],
     [
       'an aggregate_id over 256 characters',
@@ -202,6 +231,19 @@ describe('outbox_events', () => {
     ).rejects.toMatchObject({ code: '42501' });
   });
 
+  it('does not let the app poison an event (only the relay does)', async () => {
+    await expect(
+      withLedger(async (trx, org, ledgerId) => {
+        const id = String(await insertOutboxEvent(trx, org, ledgerId));
+        await trx
+          .updateTable('outbox_events')
+          .set({ poisoned_at: sql<Date>`now()` })
+          .where('id', '=', id)
+          .execute();
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+  });
+
   it('does not let the app delete events', async () => {
     await expect(
       withLedger(async (trx, org, ledgerId) => {
@@ -255,6 +297,32 @@ describe('outbox_events', () => {
       expect(published.publish_attempts).toBe(2);
       expect(published.last_error).toBeNull();
       expect(published.published_at).toBeInstanceOf(Date);
+    });
+
+    it('poisons an event: it records the error and the time, and keeps the event unpublished', async () => {
+      const { id } = await commitEvent();
+
+      await relay
+        .updateTable('outbox_events')
+        .set({
+          publish_attempts: 1,
+          last_error: 'MESSAGE_TOO_LARGE',
+          poisoned_at: sql<Date>`now()`,
+        })
+        .where('id', '=', id)
+        .execute();
+      const row = await relay
+        .selectFrom('outbox_events')
+        .selectAll()
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow();
+
+      expect(row.poisoned_at).toBeInstanceOf(Date);
+      expect(row).toMatchObject({
+        published_at: null,
+        publish_attempts: 1,
+        last_error: 'MESSAGE_TOO_LARGE',
+      });
     });
 
     it('does not let the relay cut in with an error longer than 1000 characters', async () => {
