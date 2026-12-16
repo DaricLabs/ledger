@@ -143,7 +143,8 @@ export function createDb(url: string, options: CreateDbOptions): LedgerDatabase 
   return new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
 }
 
-function assertPositiveInteger(name: string, value: number): void {
+/** @internal Shared with `session-lock.ts`. Not exported from the package. */
+export function assertPositiveInteger(name: string, value: number): void {
   if (!Number.isSafeInteger(value) || value < 1) {
     throw new RangeError(`${name} must be a positive integer`);
   }
@@ -152,7 +153,8 @@ function assertPositiveInteger(name: string, value: number): void {
 // `pg` lets URL parameters win over the options passed to `Pool`, so a URL with
 // `?statement_timeout=0` would silently turn our limit off. Fail at startup.
 // This is a safety net, not a security boundary (`?options=-c statement_timeout=0` also works).
-function assertNoTimeoutInUrl(url: string): void {
+/** @internal Shared with `session-lock.ts`. Not exported from the package. */
+export function assertNoTimeoutInUrl(url: string): void {
   let params: URLSearchParams;
   try {
     params = new URL(url).searchParams;

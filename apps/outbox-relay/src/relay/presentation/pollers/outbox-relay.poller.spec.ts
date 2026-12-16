@@ -1,6 +1,12 @@
 import { Logger } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { Env } from '../../../core/config/env.config.js';
+import type { ILeaderElection, ILeadership } from '../../application/ports/leader-election.port.js';
+import type { IRelayMetrics } from '../../application/ports/relay-metrics.port.js';
+import type {
+  IPruneResult,
+  PruneOutboxUseCase,
+} from '../../application/use-cases/prune-outbox.use-case.js';
 import type {
   IPublishBatchResult,
   PublishOutboxBatchUseCase,
@@ -15,7 +21,30 @@ interface IPollerSettings {
   batchSize?: number;
   publishTimeoutMs?: number;
   shutdownGraceMs?: number;
+  leaderRetryMs?: number;
+  pruneIntervalMs?: number;
 }
+
+/** A leadership that a test can end, as the lock connection failing would. */
+interface IFakeLeadership extends ILeadership {
+  lose(reason?: Error): void;
+  readonly release: ReturnType<typeof vi.fn<() => Promise<void>>>;
+}
+
+function fakeLeadership(): IFakeLeadership {
+  const lost = new AbortController();
+  const release = vi.fn<() => Promise<void>>(async () => {
+    lost.abort(new Error('The lock was released')); // like the real one
+  });
+  return {
+    lost: lost.signal,
+    release,
+    lose: (reason = new Error('The connection of the lock ended')) => lost.abort(reason),
+  };
+}
+
+/** Nothing left to delete. */
+const pruned = (deleted = 0): IPruneResult => ({ deleted, caughtUp: true });
 
 /** A run that read and published `n` events and failed nowhere. */
 function ran(n: number): IPublishBatchResult {
@@ -39,6 +68,19 @@ const poisonedEvent: IRelayEvent = {
 describe('OutboxRelayPoller', () => {
   const execute = vi.fn<(batchSize: number, signal: AbortSignal) => Promise<IPublishBatchResult>>();
   const publishBatch = { execute } as unknown as PublishOutboxBatchUseCase;
+  const prune = vi.fn<() => Promise<IPruneResult>>();
+  const pruneOutbox = { execute: prune } as unknown as PruneOutboxUseCase;
+  const tryAcquire = vi.fn<ILeaderElection['tryAcquire']>();
+  const election: ILeaderElection = { tryAcquire };
+  const metrics = {
+    heartbeat: vi.fn<IRelayMetrics['heartbeat']>(),
+    leadershipAcquired: vi.fn<IRelayMetrics['leadershipAcquired']>(),
+    leadershipEnded: vi.fn<IRelayMetrics['leadershipEnded']>(),
+    eventsPublished: vi.fn<IRelayMetrics['eventsPublished']>(),
+    publishFailed: vi.fn<IRelayMetrics['publishFailed']>(),
+    eventsPruned: vi.fn<IRelayMetrics['eventsPruned']>(),
+  };
+  let leadership: IFakeLeadership;
   let poller: OutboxRelayPoller | undefined;
   let warn: ReturnType<typeof vi.spyOn>;
   let error: ReturnType<typeof vi.spyOn>;
@@ -49,9 +91,12 @@ describe('OutboxRelayPoller', () => {
       RELAY_BATCH_SIZE: settings.batchSize ?? 100,
       RELAY_PUBLISH_TIMEOUT_MS: settings.publishTimeoutMs ?? 60_000,
       RELAY_SHUTDOWN_GRACE_MS: settings.shutdownGraceMs ?? 1_000,
+      RELAY_LEADER_RETRY_MS: settings.leaderRetryMs ?? 10,
+      // A minute: unless a test asks for a prune, the one at the start of a term is the only one.
+      RELAY_PRUNE_INTERVAL_MS: settings.pruneIntervalMs ?? 60_000,
     };
     const config = { get: (key: keyof Env) => values[key] } as unknown as ConfigService<Env, true>;
-    poller = new OutboxRelayPoller(publishBatch, config);
+    poller = new OutboxRelayPoller(publishBatch, pruneOutbox, election, metrics, config);
     return poller;
   }
 
@@ -69,6 +114,9 @@ describe('OutboxRelayPoller', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     execute.mockResolvedValue(ran(0));
+    prune.mockResolvedValue(pruned());
+    leadership = fakeLeadership();
+    tryAcquire.mockResolvedValue(leadership);
     vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
     vi.spyOn(Logger.prototype, 'debug').mockImplementation(() => {});
     warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
@@ -213,12 +261,12 @@ describe('OutboxRelayPoller', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(stopped).toBe(false); // still waiting for the run
 
+    expect(signals[0]?.aborted).toBe(false); // inside the grace time, so nothing aborts the run
     finishRun(100); // a full batch: without the stop it would run again at once
     await stopping;
 
     expect(stopped).toBe(true);
     expect(execute).toHaveBeenCalledTimes(1);
-    expect(signals[0]?.aborted).toBe(false); // it finished inside the grace time, no abort
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -241,5 +289,218 @@ describe('OutboxRelayPoller', () => {
     const relay = createPoller();
 
     await expect(relay.beforeApplicationShutdown()).resolves.toBeUndefined();
+  });
+
+  describe('leadership', () => {
+    it('publishes nothing while another relay is the leader, and keeps trying for the lock', async () => {
+      tryAcquire.mockResolvedValue(undefined);
+      const relay = createPoller({ leaderRetryMs: 10 });
+
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(tryAcquire.mock.calls.length).toBeGreaterThanOrEqual(3));
+
+      expect(execute).not.toHaveBeenCalled();
+      expect(prune).not.toHaveBeenCalled();
+      expect(metrics.leadershipAcquired).not.toHaveBeenCalled();
+    });
+
+    it('says once that it waits, not on every try', async () => {
+      const log = vi.spyOn(Logger.prototype, 'log');
+      tryAcquire.mockResolvedValue(undefined);
+      const relay = createPoller({ leaderRetryMs: 10 });
+
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(tryAcquire.mock.calls.length).toBeGreaterThanOrEqual(4));
+
+      const waiting = log.mock.calls.filter(([message]) => String(message).includes('waiting'));
+      expect(waiting).toHaveLength(1);
+    });
+
+    it('starts publishing when the lock becomes free', async () => {
+      tryAcquire.mockResolvedValueOnce(undefined).mockResolvedValue(leadership);
+      const relay = createPoller({ leaderRetryMs: 10 });
+
+      relay.onApplicationBootstrap();
+
+      await vi.waitFor(() => expect(execute).toHaveBeenCalled());
+      expect(metrics.leadershipAcquired).toHaveBeenCalledTimes(1);
+    });
+
+    it('logs a failed try for the lock as an error and tries again, without publishing', async () => {
+      tryAcquire.mockRejectedValueOnce(new Error('database down')).mockResolvedValue(undefined);
+      const relay = createPoller({ leaderRetryMs: 10 });
+
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(tryAcquire.mock.calls.length).toBeGreaterThanOrEqual(2));
+
+      expect(error.mock.calls[0]?.[0]).toMatchObject({ err: new Error('database down') });
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it('gives the leadership up when it stops, so another relay can take over', async () => {
+      const relay = createPoller();
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(execute).toHaveBeenCalled());
+
+      await relay.beforeApplicationShutdown();
+
+      expect(leadership.release).toHaveBeenCalledTimes(1);
+      expect(metrics.leadershipEnded).toHaveBeenCalledWith('stopped');
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('gives the run a signal that aborts when the leadership is lost, and warns, not errors', async () => {
+      const signals: AbortSignal[] = [];
+      execute.mockImplementation(hang(signals));
+      tryAcquire.mockResolvedValueOnce(leadership).mockResolvedValue(undefined);
+      const relay = createPoller();
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+
+      leadership.lose(new Error('The connection of the lock ended'));
+      await vi.waitFor(() => expect(leadership.release).toHaveBeenCalled());
+
+      expect(signals[0]?.aborted).toBe(true);
+      expect(error).not.toHaveBeenCalled();
+      expect(metrics.leadershipEnded).toHaveBeenCalledWith('lost');
+      expect(metrics.publishFailed).not.toHaveBeenCalled(); // an abort of ours says nothing about the broker
+      const warned = warn.mock.calls.map((call: unknown[]) => call[0]);
+      expect(warned).toContainEqual({ err: new Error('The connection of the lock ended') });
+    });
+
+    it('goes back to waiting for the lock after losing it, and takes it again when it can', async () => {
+      const second = fakeLeadership();
+      tryAcquire.mockResolvedValueOnce(leadership).mockResolvedValueOnce(second);
+      execute.mockImplementation(hang());
+      const relay = createPoller({ leaderRetryMs: 10, shutdownGraceMs: 30 });
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+
+      leadership.lose();
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+
+      expect(metrics.leadershipAcquired).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not start a run when the leadership was lost before the first one', async () => {
+      leadership.lose();
+      tryAcquire.mockResolvedValueOnce(leadership).mockResolvedValue(undefined);
+      const relay = createPoller();
+
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(leadership.release).toHaveBeenCalled());
+
+      expect(execute).not.toHaveBeenCalled();
+      expect(metrics.leadershipEnded).toHaveBeenCalledWith('lost');
+    });
+
+    it('beats the heartbeat on every pass, leader or not', async () => {
+      tryAcquire.mockResolvedValueOnce(undefined).mockResolvedValue(leadership);
+      const relay = createPoller({ leaderRetryMs: 10, intervalMs: 10 });
+
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(execute.mock.calls.length).toBeGreaterThanOrEqual(2));
+
+      // One pass as a standby, one to take the lock, and a pass for each run.
+      expect(metrics.heartbeat.mock.calls.length).toBeGreaterThanOrEqual(3);
+    });
+  });
+
+  describe('pruning', () => {
+    it('prunes after a run when it is the leader, and counts what it deleted', async () => {
+      prune.mockResolvedValue(pruned(12));
+      const relay = createPoller({ intervalMs: 60_000 });
+
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(prune).toHaveBeenCalledTimes(1));
+
+      expect(execute).toHaveBeenCalledTimes(1); // publish first, prune after
+      expect(metrics.eventsPruned).toHaveBeenCalledWith(12);
+    });
+
+    it('waits for the prune interval when nothing is left to delete', async () => {
+      const relay = createPoller({ intervalMs: 10, pruneIntervalMs: 60_000 });
+
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(execute.mock.calls.length).toBeGreaterThanOrEqual(4));
+
+      expect(prune).toHaveBeenCalledTimes(1);
+    });
+
+    it('prunes again at once while the last batch was full', async () => {
+      prune
+        .mockResolvedValueOnce({ deleted: 1_000, caughtUp: false })
+        .mockResolvedValueOnce({ deleted: 1_000, caughtUp: false })
+        .mockResolvedValue(pruned(5));
+      // Waits a minute between runs: only a full prune batch can make it go on sooner.
+      const relay = createPoller({ intervalMs: 60_000, pruneIntervalMs: 60_000 });
+
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(prune).toHaveBeenCalledTimes(3));
+
+      expect(metrics.eventsPruned.mock.calls.map(([count]) => count)).toEqual([1_000, 1_000, 5]);
+    });
+
+    it('logs a failed prune, goes on publishing, and tries again after the prune interval', async () => {
+      prune.mockRejectedValue(new Error('delete failed'));
+      const relay = createPoller({ intervalMs: 10, pruneIntervalMs: 60_000 });
+
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(execute.mock.calls.length).toBeGreaterThanOrEqual(4));
+
+      expect(prune).toHaveBeenCalledTimes(1);
+      expect(error.mock.calls[0]?.[0]).toMatchObject({ err: new Error('delete failed') });
+      expect(String(error.mock.calls[0]?.[1])).toContain('Pruning failed');
+      expect(metrics.eventsPruned).not.toHaveBeenCalled();
+    });
+
+    it('does not prune after the leadership ended', async () => {
+      execute.mockImplementation(hang());
+      tryAcquire.mockResolvedValueOnce(leadership).mockResolvedValue(undefined);
+      const relay = createPoller();
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+
+      leadership.lose();
+      await vi.waitFor(() => expect(leadership.release).toHaveBeenCalled());
+
+      expect(prune).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('metrics', () => {
+    it('counts the published events', async () => {
+      execute.mockResolvedValueOnce(ran(3)).mockResolvedValue(ran(0));
+      const relay = createPoller({ batchSize: 3 });
+
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(metrics.eventsPublished).toHaveBeenCalledWith(3));
+
+      expect(metrics.eventsPublished).toHaveBeenCalledTimes(1); // a run with none counts nothing
+    });
+
+    it('counts a failure that will be retried as transient', async () => {
+      execute.mockResolvedValue({ read: 2, published: 0, failure: new PublishFailedError('down') });
+      const relay = createPoller({ intervalMs: 60_000 });
+
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(metrics.publishFailed).toHaveBeenCalledWith('transient'));
+
+      expect(metrics.publishFailed).toHaveBeenCalledTimes(1);
+    });
+
+    it('counts a poison as rejected, and the events stored before it as published', async () => {
+      const failure = new EventRejectedError('42', 'refused');
+      execute
+        .mockResolvedValueOnce({ read: 3, published: 1, poisoned: poisonedEvent, failure })
+        .mockResolvedValue(ran(0));
+      const relay = createPoller({ batchSize: 3 });
+
+      relay.onApplicationBootstrap();
+      await vi.waitFor(() => expect(metrics.publishFailed).toHaveBeenCalledWith('rejected'));
+
+      expect(metrics.publishFailed).toHaveBeenCalledTimes(1);
+      expect(metrics.eventsPublished).toHaveBeenCalledWith(1);
+    });
   });
 });

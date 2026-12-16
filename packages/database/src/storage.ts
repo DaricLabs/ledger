@@ -18,6 +18,12 @@ export type { DB } from './generated/db.js';
 
 export { assertSafeRuntimeRole } from './role-check.js';
 
+export {
+  tryAcquireSessionLock,
+  type ISessionLock,
+  type ISessionLockOptions,
+} from './session-lock.js';
+
 export { withTenant, unwrapTenantTransaction } from './tenant.js';
 
 export { isUniqueViolation } from './pg-errors.js';

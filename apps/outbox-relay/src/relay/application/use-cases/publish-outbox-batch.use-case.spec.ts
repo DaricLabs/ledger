@@ -36,6 +36,8 @@ describe('PublishOutboxBatchUseCase', () => {
     markPublished: vi.fn<IOutboxEventRepository['markPublished']>(),
     recordFailedAttempts: vi.fn<IOutboxEventRepository['recordFailedAttempts']>(),
     markPoisoned: vi.fn<IOutboxEventRepository['markPoisoned']>(),
+    deletePublished: vi.fn<IOutboxEventRepository['deletePublished']>(),
+    measureBacklog: vi.fn<IOutboxEventRepository['measureBacklog']>(),
   };
   const publisher = { publish: vi.fn<IEventPublisher['publish']>() };
   const useCase = new PublishOutboxBatchUseCase(outbox, publisher, retrySettings);

@@ -1,5 +1,5 @@
 import type { LedgerDatabase } from '@ledger/database/storage';
-import { createDb } from '@ledger/database/storage';
+import { createDb, sql } from '@ledger/database/storage';
 import {
   createSeedDb,
   findAllDue,
@@ -400,6 +400,182 @@ describe('KyselyOutboxEventRepository', () => {
       await expect(repository.markPublished([])).resolves.toBeUndefined();
     });
   });
+
+  describe('deletePublished', () => {
+    const DAY_MS = 86_400_000;
+
+    /**
+     * Makes a published event look as if it was written `createdDaysAgo` days ago and published
+     * `publishedDaysAgo` days ago. The row checks need `published_at >= created_at`, so both move.
+     */
+    async function backdate(id: string, createdDaysAgo: number, publishedDaysAgo?: number) {
+      await seedDb
+        .updateTable('outbox_events')
+        .set({
+          created_at: sql<Date>`now() - make_interval(days => ${createdDaysAgo})`,
+          ...(publishedDaysAgo === undefined
+            ? {}
+            : { published_at: sql<Date>`now() - make_interval(days => ${publishedDaysAgo})` }),
+        })
+        .where('id', '=', id)
+        .execute();
+    }
+
+    async function exists(id: string): Promise<boolean> {
+      const row = await seedDb
+        .selectFrom('outbox_events')
+        .select('id')
+        .where('id', '=', id)
+        .executeTakeFirst();
+      return row !== undefined;
+    }
+
+    // The database is shared: clear what an earlier run left, so the counts below are exact.
+    beforeEach(async () => {
+      await repository.deletePublished(DAY_MS, 100_000);
+    });
+
+    it('deletes published events older than the age, and keeps newer ones', async () => {
+      const ledger = await seedLedger(seedDb);
+      const old = await seedEvent(seedDb, ledger, { published: true });
+      const recent = await seedEvent(seedDb, ledger, { published: true });
+      await backdate(old.id, 10, 9);
+      await backdate(recent.id, 2, 0); // published a moment ago, so far inside the age
+
+      const deleted = await repository.deletePublished(DAY_MS, 1_000);
+
+      expect(deleted).toBe(1);
+      expect(await exists(old.id)).toBe(false);
+      expect(await exists(recent.id)).toBe(true);
+    });
+
+    it('measures the age from the publish time, not from the creation time', async () => {
+      const ledger = await seedLedger(seedDb);
+      const lateButFresh = await seedEvent(seedDb, ledger, { published: true });
+      await backdate(lateButFresh.id, 30, 0); // written long ago, published just now
+
+      await repository.deletePublished(DAY_MS, 1_000);
+
+      expect(await exists(lateButFresh.id)).toBe(true);
+    });
+
+    it('never deletes an event that is not published, however old it is', async () => {
+      const ledger = await seedLedger(seedDb);
+      const waiting = await seedEvent(seedDb, ledger);
+      const poisoned = await seedEvent(seedDb, ledger, { poisoned: true });
+      await backdate(waiting.id, 100);
+      await backdate(poisoned.id, 100);
+
+      const deleted = await repository.deletePublished(DAY_MS, 1_000);
+
+      expect(deleted).toBe(0);
+      expect(await exists(waiting.id)).toBe(true);
+      expect(await exists(poisoned.id)).toBe(true);
+    });
+
+    it('deletes the oldest first, and at most the limit', async () => {
+      const ledger = await seedLedger(seedDb);
+      const oldest = await seedEvent(seedDb, ledger, { published: true });
+      const middle = await seedEvent(seedDb, ledger, { published: true });
+      const newest = await seedEvent(seedDb, ledger, { published: true });
+      // The ids go up, the publish times go down: the order must follow the publish time.
+      await backdate(oldest.id, 20, 3);
+      await backdate(middle.id, 20, 5);
+      await backdate(newest.id, 20, 4);
+
+      const deleted = await repository.deletePublished(DAY_MS, 2);
+
+      expect(deleted).toBe(2);
+      expect(await exists(middle.id)).toBe(false); // published 5 days ago
+      expect(await exists(newest.id)).toBe(false); // 4 days ago
+      expect(await exists(oldest.id)).toBe(true); // 3 days ago: over the limit
+    });
+
+    it('deletes events of every organization, as the relay role may', async () => {
+      const first = await seedLedger(seedDb);
+      const second = await seedLedger(seedDb);
+      const a = await seedEvent(seedDb, first, { published: true });
+      const b = await seedEvent(seedDb, second, { published: true });
+      await backdate(a.id, 10, 9);
+      await backdate(b.id, 10, 9);
+
+      const deleted = await repository.deletePublished(DAY_MS, 1_000);
+
+      expect(deleted).toBe(2);
+    });
+
+    it('handles an age above 32 bits of milliseconds (more than 24 days)', async () => {
+      const ledger = await seedLedger(seedDb);
+      const old = await seedEvent(seedDb, ledger, { published: true });
+      const recent = await seedEvent(seedDb, ledger, { published: true });
+      await backdate(old.id, 60, 59);
+      await backdate(recent.id, 40, 30);
+
+      const deleted = await repository.deletePublished(45 * DAY_MS, 1_000);
+
+      expect(deleted).toBe(1);
+      expect(await exists(old.id)).toBe(false);
+      expect(await exists(recent.id)).toBe(true);
+    });
+
+    it('returns 0 when nothing is old enough', async () => {
+      await expect(repository.deletePublished(DAY_MS, 1_000)).resolves.toBe(0);
+    });
+  });
+
+  describe('measureBacklog', () => {
+    // The outbox is shared with other tests, so the numbers cannot be exact: they are checked
+    // against what is there when they are read, or against the lower bound the test itself adds.
+
+    it('counts the poisoned events that are not fixed', async () => {
+      const ledger = await seedLedger(seedDb);
+      await seedEvent(seedDb, ledger, { poisoned: true });
+
+      const { poisoned } = await repository.measureBacklog();
+
+      expect(poisoned).toBeGreaterThanOrEqual(1);
+    });
+
+    it('does not count a published event or one that only failed', async () => {
+      const ledger = await seedLedger(seedDb);
+      await seedEvent(seedDb, ledger, { published: true });
+      await seedEvent(seedDb, ledger, { publishAttempts: 2 });
+      const before = await countPoisoned();
+
+      const { poisoned } = await repository.measureBacklog();
+
+      expect(poisoned).toBe(before);
+    });
+
+    it('measures the age of the oldest unpublished event in milliseconds, by the database clock', async () => {
+      const ledger = await seedLedger(seedDb);
+      await seedEvent(seedDb, ledger);
+      const expected = await seedDb
+        .selectFrom('outbox_events')
+        .select(sql<string>`extract(epoch from now() - created_at) * 1000`.as('age_ms'))
+        .where('published_at', 'is', null)
+        .orderBy('id', 'asc')
+        .limit(1)
+        .executeTakeFirstOrThrow();
+
+      const { oldestUnpublishedAgeMs } = await repository.measureBacklog();
+
+      // The same row, read a moment later: a bit older, never younger, and in milliseconds
+      // (the other suites may move the oldest row, so the bound is wide).
+      expect(oldestUnpublishedAgeMs).toBeGreaterThanOrEqual(0);
+      expect(oldestUnpublishedAgeMs).toBeLessThan(Number(expected.age_ms) + 60_000);
+    });
+  });
+
+  async function countPoisoned(): Promise<number> {
+    const row = await seedDb
+      .selectFrom('outbox_events')
+      .select(sql<string>`count(*)`.as('count'))
+      .where('published_at', 'is', null)
+      .where('poisoned_at', 'is not', null)
+      .executeTakeFirstOrThrow();
+    return Number(row.count);
+  }
 });
 
 function dueIds(

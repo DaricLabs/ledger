@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql, type LedgerDatabase } from '@ledger/database/storage';
 import { KYSELY_DB } from '../../../core/database/database.constant.js';
 import type {
+  IOutboxBacklog,
   IOutboxEventRepository,
   IScheduledRetry,
 } from '../../application/ports/outbox-event-repository.port.js';
@@ -137,6 +138,52 @@ export class KyselyOutboxEventRepository implements IOutboxEventRepository {
       .where('id', '=', id)
       .where('published_at', 'is', null)
       .execute();
+  }
+
+  async deletePublished(olderThanMs: number, limit: number): Promise<number> {
+    // The oldest first, through `idx_outbox_events_published`, so a pass costs about the same
+    // however many rows are left. A batch keeps each delete short: one big delete would hold its
+    // locks and fill the write-ahead log in one go. The time is the database's, like `findDue`.
+    const result = await this.db
+      .deleteFrom('outbox_events')
+      .where('id', 'in', (published) =>
+        published
+          .selectFrom('outbox_events')
+          .select('id')
+          .where('published_at', 'is not', null)
+          .where('published_at', '<', sql<Date>`now() - ${olderThanMs} * interval '1 millisecond'`)
+          .orderBy('published_at', 'asc')
+          .limit(limit),
+      )
+      .executeTakeFirstOrThrow();
+    return Number(result.numDeletedRows);
+  }
+
+  async measureBacklog(): Promise<IOutboxBacklog> {
+    // Both reads use a small partial index, so a scrape stays cheap whatever the backlog is. The
+    // oldest event is the first of `idx_outbox_events_unpublished` (id order follows write order).
+    // The poisoned count repeats `publish_attempts > 0` only so that the planner can use the small
+    // `idx_outbox_events_blocking`: a poisoned row always has an attempt (a table check).
+    const [oldest, poisoned] = await Promise.all([
+      this.db
+        .selectFrom('outbox_events')
+        .select(sql<string>`extract(epoch from now() - created_at) * 1000`.as('age_ms'))
+        .where('published_at', 'is', null)
+        .orderBy('id', 'asc')
+        .limit(1)
+        .executeTakeFirst(),
+      this.db
+        .selectFrom('outbox_events')
+        .select(sql<string>`count(*)`.as('count'))
+        .where('published_at', 'is', null)
+        .where('publish_attempts', '>', 0)
+        .where('poisoned_at', 'is not', null)
+        .executeTakeFirstOrThrow(),
+    ]);
+    return {
+      oldestUnpublishedAgeMs: oldest === undefined ? undefined : Number(oldest.age_ms),
+      poisoned: Number(poisoned.count),
+    };
   }
 }
 

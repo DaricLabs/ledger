@@ -6,6 +6,18 @@ export interface IScheduledRetry {
   readonly delayMs: number;
 }
 
+/** How far behind the relay is, and what is stuck. */
+export interface IOutboxBacklog {
+  /**
+   * How long ago the oldest unpublished event was written, in milliseconds. `undefined` when
+   * everything is published. It counts events that wait for a retry or sit behind a poisoned
+   * event, so it grows when the relay is stuck, whatever the cause.
+   */
+  readonly oldestUnpublishedAgeMs: number | undefined;
+  /** Events the broker refused for good that no one has fixed yet. Each one blocks its ledger. */
+  readonly poisoned: number;
+}
+
 /** Reads the outbox and records what happened to each event. */
 export interface IOutboxEventRepository {
   /**
@@ -36,6 +48,17 @@ export interface IOutboxEventRepository {
    * until an operator clears the mark. The error is cut to fit the column.
    */
   markPoisoned(id: string, error: string): Promise<void>;
+
+  /**
+   * Deletes published events that were published more than `olderThanMs` ago, the oldest
+   * first, at most `limit`. Events that are not published are never deleted.
+   *
+   * @returns How many events were deleted. It equals `limit` when more may be left.
+   */
+  deletePublished(olderThanMs: number, limit: number): Promise<number>;
+
+  /** Measures the backlog, for the metrics. Reads the database clock, so it does not depend on this host's. */
+  measureBacklog(): Promise<IOutboxBacklog>;
 }
 
 /** Nest DI token for {@link IOutboxEventRepository}. */
