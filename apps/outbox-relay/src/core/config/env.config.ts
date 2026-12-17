@@ -43,6 +43,23 @@ export const envSchema = z
     // Keep it under the time the orchestrator gives a process before it kills it (30 s on Kubernetes).
     RELAY_SHUTDOWN_GRACE_MS: z.coerce.number().int().min(100).max(120_000).default(10_000),
 
+    // Only one relay may publish at a time, or the events of a ledger could leave out of order. The
+    // instance that holds the leader lock publishes; the others wait and try to take the lock over.
+    // The heartbeat checks that the lock connection still works: after a failed check, the leader stops
+    // at once (a check can take up to one heartbeat to fail, and the next one waits one more).
+    // The retry is how often a waiting instance tries for the lock, so a failover takes about that long
+    // once the old leader's connection is gone.
+    RELAY_LEADER_HEARTBEAT_MS: z.coerce.number().int().min(100).max(60_000).default(5_000),
+    RELAY_LEADER_RETRY_MS: z.coerce.number().int().min(100).max(300_000).default(5_000),
+
+    // A published event is needed only until the broker has it, so the leader deletes the published
+    // ones that are older than this. The days are the window in which events can be read again from
+    // the outbox (the broker keeps its own copy for its own retention). `0` deletes them at once.
+    RELAY_RETENTION_DAYS: z.coerce.number().int().min(0).max(3_650).default(7),
+    // How often the leader deletes. A pass deletes in small batches and goes on at once while there is
+    // more to delete, so this only sets the pace when nothing is left.
+    RELAY_PRUNE_INTERVAL_MS: z.coerce.number().int().min(1_000).max(86_400_000).default(60_000),
+
     // Comma-separated `host:port` list. The client needs one broker that answers; it finds the others itself.
     KAFKA_BROKERS: z
       .string()

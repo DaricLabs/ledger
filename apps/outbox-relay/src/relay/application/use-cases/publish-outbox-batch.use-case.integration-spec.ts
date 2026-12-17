@@ -1,7 +1,7 @@
 import { createDb, sql, type LedgerDatabase } from '@ledger/database/storage';
+import { OwnLedgersRepository } from '../../../../test/support/own-ledgers-repository.js';
 import {
   createSeedDb,
-  findAllDue,
   seedEvent,
   seedLedger,
   type ISeededLedger,
@@ -11,41 +11,7 @@ import { PublishFailedError } from '../../domain/errors/publish-failed.error.js'
 import type { IRelayEvent } from '../../domain/types/relay-event.type.js';
 import { KyselyOutboxEventRepository } from '../../infrastructure/repositories/kysely-outbox-event.repository.js';
 import type { IEventPublisher } from '../ports/event-publisher.port.js';
-import type {
-  IOutboxEventRepository,
-  IScheduledRetry,
-} from '../ports/outbox-event-repository.port.js';
 import { PublishOutboxBatchUseCase } from './publish-outbox-batch.use-case.js';
-
-/**
- * Wraps the real repository so a test only touches the events of its own
- * ledgers. The test database is shared, and the relay would otherwise also
- * publish (and mark) the events that other tests are checking.
- */
-class OwnLedgersRepository implements IOutboxEventRepository {
-  constructor(
-    private readonly inner: IOutboxEventRepository,
-    private readonly db: LedgerDatabase,
-    private readonly ledgerIds: readonly string[],
-  ) {}
-
-  async findDue(limit: number): Promise<IRelayEvent[]> {
-    const due = await findAllDue(this.inner, this.db);
-    return due.filter((event) => this.ledgerIds.includes(event.ledgerId)).slice(0, limit);
-  }
-
-  markPublished(ids: readonly string[]): Promise<void> {
-    return this.inner.markPublished(ids);
-  }
-
-  recordFailedAttempts(retries: readonly IScheduledRetry[], error: string): Promise<void> {
-    return this.inner.recordFailedAttempts(retries, error);
-  }
-
-  markPoisoned(id: string, error: string): Promise<void> {
-    return this.inner.markPoisoned(id, error);
-  }
-}
 
 describe('PublishOutboxBatchUseCase (with the database)', () => {
   let relayDb: LedgerDatabase;

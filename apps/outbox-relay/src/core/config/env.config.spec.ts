@@ -16,6 +16,10 @@ describe('envSchema', () => {
       RELAY_RETRY_BASE_DELAY_MS: 1_000,
       RELAY_RETRY_MAX_DELAY_MS: 30_000,
       RELAY_SHUTDOWN_GRACE_MS: 10_000,
+      RELAY_LEADER_HEARTBEAT_MS: 5_000,
+      RELAY_LEADER_RETRY_MS: 5_000,
+      RELAY_RETENTION_DAYS: 7,
+      RELAY_PRUNE_INTERVAL_MS: 60_000,
       KAFKA_BROKERS: ['localhost:9092'],
       KAFKA_CLIENT_ID: 'ledger-outbox-relay',
       KAFKA_TOPIC: 'ledger.events',
@@ -67,11 +71,35 @@ describe('envSchema', () => {
     ['RELAY_RETRY_MAX_DELAY_MS', '3600001'],
     ['RELAY_SHUTDOWN_GRACE_MS', '99'],
     ['RELAY_SHUTDOWN_GRACE_MS', '120001'],
+    ['RELAY_LEADER_HEARTBEAT_MS', '99'],
+    ['RELAY_LEADER_HEARTBEAT_MS', '60001'],
+    ['RELAY_LEADER_RETRY_MS', '99'],
+    ['RELAY_LEADER_RETRY_MS', '300001'],
+    ['RELAY_RETENTION_DAYS', '-1'],
+    ['RELAY_RETENTION_DAYS', '3651'],
+    ['RELAY_RETENTION_DAYS', '1.5'],
+    ['RELAY_PRUNE_INTERVAL_MS', '999'],
+    ['RELAY_PRUNE_INTERVAL_MS', '86400001'],
   ])('rejects %s=%s', (name, value) => {
     const result = envSchema.safeParse({ LEDGER_RELAY_DATABASE_URL: databaseUrl, [name]: value });
 
     expect(result.success).toBe(false);
     expect(result.error?.issues[0]?.path).toEqual([name]);
+  });
+
+  it('turns the leader and pruning number strings into numbers', () => {
+    const env = envSchema.parse({
+      LEDGER_RELAY_DATABASE_URL: databaseUrl,
+      RELAY_LEADER_HEARTBEAT_MS: '1000',
+      RELAY_LEADER_RETRY_MS: '2000',
+      RELAY_RETENTION_DAYS: '0',
+      RELAY_PRUNE_INTERVAL_MS: '5000',
+    });
+
+    expect(env.RELAY_LEADER_HEARTBEAT_MS).toBe(1_000);
+    expect(env.RELAY_LEADER_RETRY_MS).toBe(2_000);
+    expect(env.RELAY_RETENTION_DAYS).toBe(0); // zero is allowed: delete at once
+    expect(env.RELAY_PRUNE_INTERVAL_MS).toBe(5_000);
   });
 
   it('turns the retry delay strings into numbers', () => {
