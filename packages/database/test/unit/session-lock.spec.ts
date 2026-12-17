@@ -20,6 +20,18 @@ describe('tryAcquireSessionLock (arguments)', () => {
     );
   });
 
+  it('rejects a heartbeat above the longest timer delay, which Node.js would turn into 1 ms', async () => {
+    await expect(
+      tryAcquireSessionLock(url, { ...valid, heartbeatMs: 2_147_483_648 }),
+    ).rejects.toThrow('heartbeatMs must be at most 2147483647');
+  });
+
+  it('accepts the longest timer delay (it fails later, on the unreachable database)', async () => {
+    await expect(
+      tryAcquireSessionLock(url, { ...valid, heartbeatMs: 2_147_483_647 }),
+    ).rejects.not.toThrow(RangeError);
+  });
+
   it('accepts the edges of 32 bits (it fails later, on the unreachable database)', async () => {
     await expect(
       tryAcquireSessionLock(url, { ...valid, key: [-2_147_483_648, 2_147_483_647] }),

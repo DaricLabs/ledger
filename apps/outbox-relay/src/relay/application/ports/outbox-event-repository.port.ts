@@ -10,7 +10,8 @@ export interface IScheduledRetry {
 export interface IOutboxBacklog {
   /**
    * How long ago the oldest unpublished event was written, in milliseconds. `undefined` when
-   * everything is published. It counts events that wait for a retry or sit behind a poisoned
+   * everything is published. The oldest is the one the relay sends next (lowest id), so the age
+   * can be short of the true oldest by the length of a transaction. It counts events that wait for a retry or sit behind a poisoned
    * event, so it grows when the relay is stuck, whatever the cause.
    */
   readonly oldestUnpublishedAgeMs: number | undefined;

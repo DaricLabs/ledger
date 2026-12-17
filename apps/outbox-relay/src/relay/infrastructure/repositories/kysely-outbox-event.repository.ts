@@ -161,7 +161,10 @@ export class KyselyOutboxEventRepository implements IOutboxEventRepository {
 
   async measureBacklog(): Promise<IOutboxBacklog> {
     // Both reads use a small partial index, so a scrape stays cheap whatever the backlog is. The
-    // oldest event is the first of `idx_outbox_events_unpublished` (id order follows write order).
+    // oldest event is the first of `idx_outbox_events_unpublished`: the one the relay sends next.
+    // Its `created_at` is the start of its transaction, so it can differ from the true oldest by
+    // the length of one transaction. That is fine for a lag in seconds, and the exact minimum
+    // would scan the whole backlog on every scrape, or cost an index on the write path.
     // The poisoned count repeats `publish_attempts > 0` only so that the planner can use the small
     // `idx_outbox_events_blocking`: a poisoned row always has an attempt (a table check).
     const [oldest, poisoned] = await Promise.all([

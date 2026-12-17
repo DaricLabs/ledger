@@ -5,6 +5,9 @@ import { assertNoTimeoutInUrl, assertPositiveInteger } from './connection.js';
 const INT4_MIN = -2_147_483_648;
 const INT4_MAX = 2_147_483_647;
 
+/** The longest delay a Node.js timer takes: a larger one fires after 1 ms instead. */
+const MAX_TIMER_MS = 2_147_483_647;
+
 /** How long opening the connection may take. */
 const CONNECT_TIMEOUT_MS = 10_000;
 
@@ -26,7 +29,8 @@ export interface ISessionLockOptions {
 
   /**
    * Time between two checks that the connection still works, in milliseconds.
-   * A check that takes longer than this counts as failed. A whole number, at least 1.
+   * A check that takes longer than this counts as failed. A whole number, from 1 to
+   * 2147483647 (the longest delay of a Node.js timer).
    *
    * It bounds how late the holder learns that it lost the lock: up to two intervals.
    */
@@ -93,6 +97,9 @@ export async function tryAcquireSessionLock(
   assertInt4('key[0]', classId);
   assertInt4('key[1]', objectId);
   assertPositiveInteger('heartbeatMs', options.heartbeatMs);
+  if (options.heartbeatMs > MAX_TIMER_MS) {
+    throw new RangeError(`heartbeatMs must be at most ${MAX_TIMER_MS}`);
+  }
   assertNoTimeoutInUrl(url);
 
   const client = new Client({
@@ -176,15 +183,23 @@ function assertInt4(name: string, value: number): void {
  * `end()` tells the server to hang up, and the server does that at once, so the lock is gone
  * as soon as the message arrives. The promise only settles when the local socket is closed too,
  * and that can take very long when the peer does not answer. So the wait is bounded: a holder
- * that stops must not be stuck on a dead connection.
+ * that stops must not be stuck on a dead connection. When the wait runs out the socket is
+ * destroyed, because `end()` only half-closes it, and an open socket would keep the process
+ * alive and leak one socket for each release that timed out.
  */
 async function closeClient(client: Client): Promise<void> {
   const cancelWait = new AbortController();
   try {
-    await Promise.race([
-      client.end().catch(() => undefined),
-      sleep(CLOSE_TIMEOUT_MS, undefined, { signal: cancelWait.signal }).catch(() => undefined),
+    const closed = await Promise.race([
+      client.end().then(
+        () => true,
+        () => true,
+      ),
+      sleep(CLOSE_TIMEOUT_MS, false, { signal: cancelWait.signal }).catch(() => true),
     ]);
+    if (!closed) {
+      client.connection.stream.destroy();
+    }
   } finally {
     cancelWait.abort();
   }

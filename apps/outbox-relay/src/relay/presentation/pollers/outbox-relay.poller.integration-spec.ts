@@ -21,6 +21,8 @@ import { OutboxRelayPoller } from './outbox-relay.poller.js';
  * Two relays on one database, with the real leader lock. Only the broker is replaced: each relay
  * gets its own publisher that records what it was asked to send.
  */
+const TEN_YEARS_MS = 3_650 * 86_400_000;
+
 describe('OutboxRelayPoller (two relays, one database)', () => {
   let relayDb: LedgerDatabase;
   let seedDb: LedgerDatabase;
@@ -65,7 +67,10 @@ describe('OutboxRelayPoller (two relays, one database)', () => {
         baseDelayMs: 60_000,
         maxDelayMs: 60_000,
       }),
-      new PruneOutboxUseCase(repository, { retentionMs: 7 * 86_400_000 }),
+      // Pruning runs for real, but with a retention that no fixture reaches: the prune of a relay
+      // reaches every ledger, and other test files are deleting their own old events (aged by
+      // days) in the same database at the same time.
+      new PruneOutboxUseCase(repository, { retentionMs: TEN_YEARS_MS }),
       new PostgresLeaderElection(config),
       noMetrics,
       config,
@@ -165,6 +170,6 @@ describe('OutboxRelayPoller (two relays, one database)', () => {
     });
 
     expect(sent).toEqual([waiting.id]);
-    expect(await isPublished(published.id)).toBe(true); // still there: 7 days have not passed
+    expect(await isPublished(published.id)).toBe(true); // still there: it is far younger than the retention
   });
 });
