@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
-import { assertSafeRuntimeRole, createDb, type LedgerDatabase } from '../../src/storage.js';
+import { assertRoleEnforcesRls, createDb, type LedgerDatabase } from '../../src/storage.js';
 import { testDatabaseUrls } from '../support/config.js';
 
 /** Runs `fn` with a short-lived client and always closes its pool. */
@@ -13,16 +13,34 @@ async function withDb(url: string, fn: (db: LedgerDatabase) => Promise<void>) {
   }
 }
 
-describe('assertSafeRuntimeRole', () => {
+describe('assertRoleEnforcesRls', () => {
   it('accepts the ledger_runtime role', async () => {
     await withDb(testDatabaseUrls.runtime, async (db) => {
-      await expect(assertSafeRuntimeRole(db)).resolves.toBeUndefined();
+      await expect(assertRoleEnforcesRls(db, 'ledger_runtime')).resolves.toBeUndefined();
+    });
+  });
+
+  it('accepts the ledger_relay role', async () => {
+    await withDb(testDatabaseUrls.relay, async (db) => {
+      await expect(assertRoleEnforcesRls(db, 'ledger_relay')).resolves.toBeUndefined();
+    });
+  });
+
+  // Both roles are safe, so only the name comparison can catch the wrong one.
+  it.each([
+    { url: testDatabaseUrls.runtime, actual: 'ledger_runtime', expected: 'ledger_relay' },
+    { url: testDatabaseUrls.relay, actual: 'ledger_relay', expected: 'ledger_runtime' },
+  ])('rejects $actual when $expected is expected', async ({ url, actual, expected }) => {
+    await withDb(url, async (db) => {
+      await expect(assertRoleEnforcesRls(db, expected)).rejects.toThrow(
+        `Database role "${actual}" must be "${expected}"`,
+      );
     });
   });
 
   it('rejects a superuser', async () => {
     await withDb(testDatabaseUrls.superuser, async (db) => {
-      await expect(assertSafeRuntimeRole(db)).rejects.toThrow(
+      await expect(assertRoleEnforcesRls(db, 'postgres')).rejects.toThrow(
         'Database role "postgres" must not be a superuser',
       );
     });
@@ -32,7 +50,7 @@ describe('assertSafeRuntimeRole', () => {
   // so it skips the policies even though it has no superuser or BYPASSRLS flag.
   it('rejects a role that owns a table with RLS enabled but not forced', async () => {
     await withDb(testDatabaseUrls.migrator, async (db) => {
-      await expect(assertSafeRuntimeRole(db)).rejects.toThrow(
+      await expect(assertRoleEnforcesRls(db, 'ledger_migrator')).rejects.toThrow(
         /Database role "ledger_migrator" is, or can become, the owner of table .* not forced/,
       );
     });
@@ -79,7 +97,7 @@ describe('assertSafeRuntimeRole', () => {
 
     it('is rejected', async () => {
       await withDb(roleUrl.toString(), async (db) => {
-        await expect(assertSafeRuntimeRole(db)).rejects.toThrow(
+        await expect(assertRoleEnforcesRls(db, role)).rejects.toThrow(
           new RegExp(`Database role "${role}" is, or can become, the owner of table .* not forced`),
         );
       });

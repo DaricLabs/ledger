@@ -3,7 +3,7 @@ import { LOG_LEVELS } from '../logging/log-level.constant.js';
 
 // The only role the API may use. `ledger_migrator` owns the tables and
 // skips row-level security, so using it would silently turn tenant isolation off.
-const RUNTIME_ROLE = 'ledger_runtime';
+export const RUNTIME_ROLE = 'ledger_runtime';
 
 /**
  * Environment variables that ledger-api needs.

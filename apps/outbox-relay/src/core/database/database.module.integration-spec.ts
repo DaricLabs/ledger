@@ -35,12 +35,12 @@ describe('DatabaseModule', () => {
     await expect(db.selectFrom('outbox_events').select('id').limit(1).execute()).rejects.toThrow();
   });
 
-  it('refuses to start when connected as a superuser', async () => {
+  it('refuses to start when connected as another role', async () => {
     const moduleRef = await Test.createTestingModule({
       imports: [configFor(superuserUrl), DatabaseModule],
     }).compile();
     const app = moduleRef.createNestApplication<NestNodeApplication>(new NodeAdapter());
 
-    await expect(app.init()).rejects.toThrow('must not be a superuser');
+    await expect(app.init()).rejects.toThrow('must be "ledger_relay"');
   });
 });

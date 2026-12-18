@@ -23,6 +23,8 @@ Tables are **not** granted automatically. Every migration that creates a table m
 
 `ledger_relay` is the only role that reads across tenants. It has no BYPASSRLS either: it gets its own row-level policies on `outbox_events` (`outbox_events_relay_*` in `0001_init.sql`), so it can see every tenant's events, change only unpublished ones, and delete only published ones. It has no access to any other table. Its table list is checked in `roles.integration-spec.ts`.
 
+Tenant isolation relies on row-level security alone. Repositories do not add `organization_id = ...` to every query: the database already limits the rows to the tenant of the transaction. This is safe because each app refuses to start unless its role is the expected one and cannot skip RLS (`assertRoleEnforcesRls`), and `row-level-security.integration-spec.ts` fails if a table has no RLS. An explicit `organization_id` condition is only added where it helps the query itself (for example `accounts` and `balances`, where it is the first column of the primary keys). A role that skips RLS must never be added; if one is ever needed, every query it runs needs explicit filters.
+
 ## Before you run it
 
 - The database must already exist (the script connects to it).

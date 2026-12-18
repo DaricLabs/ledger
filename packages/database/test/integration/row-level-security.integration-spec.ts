@@ -26,6 +26,9 @@ const TENANT_TABLES = [
   'idempotency_keys',
 ] as const;
 
+// Created by Kysely's migrator to track applied migrations. They hold no tenant data.
+const MIGRATION_TABLES = ['kysely_migration', 'kysely_migration_lock'] as const;
+
 describe('row-level security', () => {
   let db: Kysely<DB>;
   let tenantA: SeededTenant;
@@ -59,6 +62,21 @@ describe('row-level security', () => {
       `.execute(db);
 
       expect(rows.map((r) => r.table_name)).toEqual([...TENANT_TABLES].sort());
+    });
+
+    // The test above only sees tables that have an `organization_id` column. This one also
+    // catches a new table without that column: it must get RLS, or be added to MIGRATION_TABLES
+    // on purpose, in review.
+    it('has RLS on every table in the public schema, except the migration tables', async () => {
+      const { rows } = await sql<{ relname: string }>`
+        select relname from pg_class
+        where relnamespace = 'public'::regnamespace
+          and relkind in ('r', 'p')
+          and not relrowsecurity
+        order by relname
+      `.execute(db);
+
+      expect(rows.map((r) => r.relname)).toEqual([...MIGRATION_TABLES].sort());
     });
 
     it.each(TENANT_TABLES)('%s: RLS is on, with one tenant policy for all roles', async (table) => {

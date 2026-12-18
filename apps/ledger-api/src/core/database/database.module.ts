@@ -1,8 +1,9 @@
 import { Inject, Logger, Module } from '@nestjs/common';
 import type { OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { assertSafeRuntimeRole, createDb } from '@ledger/database/storage';
+import { assertRoleEnforcesRls, createDb } from '@ledger/database/storage';
 import type { LedgerDatabase } from '@ledger/database/storage';
+import { RUNTIME_ROLE } from '../config/env.config.js';
 import type { Env } from '../config/env.config.js';
 import { KYSELY_DB } from './database.constant.js';
 
@@ -26,10 +27,10 @@ const logger = new Logger('Database');
 export class DatabaseModule implements OnModuleInit, OnApplicationShutdown {
   constructor(@Inject(KYSELY_DB) private readonly db: LedgerDatabase) {}
 
-  /** Runs on startup. If the role is unsafe, the app does not start. */
+  /** Runs on startup. If the role is not `ledger_runtime`, or is unsafe, the app does not start. */
   async onModuleInit(): Promise<void> {
     try {
-      await assertSafeRuntimeRole(this.db);
+      await assertRoleEnforcesRls(this.db, RUNTIME_ROLE);
     } catch (error) {
       await this.db.destroy(); // startup failed, so close the pool before rethrowing
       throw error;

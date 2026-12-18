@@ -16,7 +16,7 @@ export { createDb, type CreateDbOptions, type LedgerDatabase } from './connectio
 
 export type { DB } from './generated/db.js';
 
-export { assertSafeRuntimeRole } from './role-check.js';
+export { assertRoleEnforcesRls } from './role-check.js';
 
 export {
   tryAcquireSessionLock,
