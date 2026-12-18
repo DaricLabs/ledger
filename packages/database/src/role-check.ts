@@ -2,8 +2,8 @@ import { sql } from 'kysely';
 import type { LedgerDatabase } from './connection.js';
 
 /**
- * Checks what the connected Postgres role is allowed to do, and throws if it
- * could skip row-level security.
+ * Checks that the connected Postgres role is the one the app expects, and
+ * throws if that role could skip row-level security.
  *
  * These roles ignore RLS policies, so tenant isolation would silently stop working:
  * - a superuser,
@@ -13,15 +13,22 @@ import type { LedgerDatabase } from './connection.js';
  *   the policies unless FORCE ROW LEVEL SECURITY is set). Ownership through
  *   membership of another role counts too. This is the `ledger_migrator` case.
  *
- * The role name in the connection URL is only a hint; this asks Postgres itself.
+ * The role name in the connection URL is only a hint; this asks Postgres itself,
+ * and compares the answer with the role the app is meant to use. Both safe
+ * roles pass the checks above, so only this comparison catches an app that
+ * connects as another safe role, for example the relay as `ledger_runtime`.
  *
  * Call it once at startup. The error message has the role name only, never
  * the connection URL (it contains the password).
  *
- * @param db - A database client that connects as the runtime role.
- * @throws {Error} If the role is unsafe (see above) or cannot be read.
+ * @param db - A database client that connects as the app's own role.
+ * @param expectedRole - The role the app must connect as, for example `ledger_runtime`.
+ * @throws {Error} If the role is not the expected one, is unsafe (see above), or cannot be read.
  */
-export async function assertSafeRuntimeRole(db: LedgerDatabase): Promise<void> {
+export async function assertRoleEnforcesRls(
+  db: LedgerDatabase,
+  expectedRole: string,
+): Promise<void> {
   const { rows } = await sql<{ role: string; rolsuper: boolean; rolbypassrls: boolean }>`
     select current_user as role, rolsuper, rolbypassrls
     from pg_roles
@@ -31,6 +38,9 @@ export async function assertSafeRuntimeRole(db: LedgerDatabase): Promise<void> {
   const row = rows[0];
   if (!row) {
     throw new Error('Could not read the current database role from pg_roles');
+  }
+  if (row.role !== expectedRole) {
+    throw new Error(`Database role "${row.role}" must be "${expectedRole}"`);
   }
   if (row.rolsuper) {
     throw new Error(`Database role "${row.role}" must not be a superuser`);

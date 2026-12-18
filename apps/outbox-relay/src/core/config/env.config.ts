@@ -4,7 +4,7 @@ import { LOG_LEVELS } from '../logging/log-level.constant.js';
 // The only role the relay may use. `ledger_runtime` and `ledger_migrator` can touch
 // other tables, and the migrator also skips row-level security, so using one of them
 // would silently give the relay more access than its job needs.
-const RELAY_ROLE = 'ledger_relay';
+export const RELAY_ROLE = 'ledger_relay';
 
 /**
  * Environment variables that outbox-relay needs.
