@@ -1,0 +1,192 @@
+{
+  "cases": [
+    {
+      "name": "entry without a transaction",
+      "record": {
+        "seq": "1",
+        "type": "LEDGER_CREATED",
+        "transactionId": null,
+        "createdAt": "2026-01-01T00:00:00.000000Z",
+        "payloadJson": "{\"name\": \"main\", \"metadata\": {}}"
+      },
+      "canonical": "{\"createdAt\":\"2026-01-01T00:00:00.000000Z\",\"payload\":{\"metadata\":{},\"name\":\"main\"},\"seq\":\"1\",\"transactionId\":null,\"type\":\"LEDGER_CREATED\"}",
+      "leafHashSha256": "e44b6d98ac74148d9e88b25553c6f722ac302a5db753c4548b90ee62b7cfddda"
+    },
+    {
+      "name": "transaction, payload as jsonb prints it",
+      "record": {
+        "seq": "2",
+        "type": "TRANSACTION_CREATED",
+        "transactionId": "01930000-0000-7000-8000-000000000003",
+        "createdAt": "2026-01-31T23:59:59.123456Z",
+        "payloadJson": "{\"metadata\": {\"note\": \"€ \\u000f \\n \\\" \\\\\"}, \"postedAt\": \"2026-01-31T23:59:59.123Z\", \"postings\": [{\"asset\": \"USD\", \"amount\": \"115792089237316195423570985008687907853269984665640564039457584007913129639935\", \"source\": \"world\", \"destination\": \"users:1\"}], \"reference\": null}"
+      },
+      "canonical": "{\"createdAt\":\"2026-01-31T23:59:59.123456Z\",\"payload\":{\"metadata\":{\"note\":\"€ \\u000f \\n \\\" \\\\\"},\"postedAt\":\"2026-01-31T23:59:59.123Z\",\"postings\":[{\"amount\":\"115792089237316195423570985008687907853269984665640564039457584007913129639935\",\"asset\":\"USD\",\"destination\":\"users:1\",\"source\":\"world\"}],\"reference\":null},\"seq\":\"2\",\"transactionId\":\"01930000-0000-7000-8000-000000000003\",\"type\":\"TRANSACTION_CREATED\"}",
+      "leafHashSha256": "845c2c1dba291ce06aad0c436393f5e2dcab14960ad8ba04c86ddfde24eb8ef9"
+    },
+    {
+      "name": "seq above 2^53 and safe integers",
+      "record": {
+        "seq": "9223372036854775807",
+        "type": "TEST_ENTRY",
+        "transactionId": null,
+        "createdAt": "2026-01-31T23:59:59.123456Z",
+        "payloadJson": "{\"max\": 9007199254740991, \"min\": -9007199254740991, \"zero\": 0}"
+      },
+      "canonical": "{\"createdAt\":\"2026-01-31T23:59:59.123456Z\",\"payload\":{\"max\":9007199254740991,\"min\":-9007199254740991,\"zero\":0},\"seq\":\"9223372036854775807\",\"transactionId\":null,\"type\":\"TEST_ENTRY\"}",
+      "leafHashSha256": "c83032d88db93e3a35937ab67b8a9e011f6b9bfc46ee4d0674ede0ad96a41862"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "fraction in payload",
+      "record": {
+        "seq": "1",
+        "type": "LEDGER_CREATED",
+        "transactionId": null,
+        "createdAt": "2026-01-01T00:00:00.000000Z",
+        "payloadJson": "{\"n\": 1.5}"
+      }
+    },
+    {
+      "name": "integer written with a fraction",
+      "record": {
+        "seq": "1",
+        "type": "LEDGER_CREATED",
+        "transactionId": null,
+        "createdAt": "2026-01-01T00:00:00.000000Z",
+        "payloadJson": "{\"n\": 1.0}"
+      }
+    },
+    {
+      "name": "exponent form",
+      "record": {
+        "seq": "1",
+        "type": "LEDGER_CREATED",
+        "transactionId": null,
+        "createdAt": "2026-01-01T00:00:00.000000Z",
+        "payloadJson": "{\"n\": 1e3}"
+      }
+    },
+    {
+      "name": "integer above 2^53 - 1",
+      "record": {
+        "seq": "1",
+        "type": "LEDGER_CREATED",
+        "transactionId": null,
+        "createdAt": "2026-01-01T00:00:00.000000Z",
+        "payloadJson": "{\"n\": 9007199254740993}"
+      }
+    },
+    {
+      "name": "precision hidden by float parsing",
+      "record": {
+        "seq": "1",
+        "type": "LEDGER_CREATED",
+        "transactionId": null,
+        "createdAt": "2026-01-01T00:00:00.000000Z",
+        "payloadJson": "{\"n\": 1.0000000000000000000001}"
+      }
+    },
+    {
+      "name": "payload is not an object",
+      "record": {
+        "seq": "1",
+        "type": "LEDGER_CREATED",
+        "transactionId": null,
+        "createdAt": "2026-01-01T00:00:00.000000Z",
+        "payloadJson": "[]"
+      }
+    },
+    {
+      "name": "payload is not JSON",
+      "record": {
+        "seq": "1",
+        "type": "LEDGER_CREATED",
+        "transactionId": null,
+        "createdAt": "2026-01-01T00:00:00.000000Z",
+        "payloadJson": "{"
+      }
+    },
+    {
+      "name": "seq zero",
+      "record": {
+        "seq": "0",
+        "type": "LEDGER_CREATED",
+        "transactionId": null,
+        "createdAt": "2026-01-01T00:00:00.000000Z",
+        "payloadJson": "{\"name\": \"main\", \"metadata\": {}}"
+      }
+    },
+    {
+      "name": "seq with a leading zero",
+      "record": {
+        "seq": "01",
+        "type": "LEDGER_CREATED",
+        "transactionId": null,
+        "createdAt": "2026-01-01T00:00:00.000000Z",
+        "payloadJson": "{\"name\": \"main\", \"metadata\": {}}"
+      }
+    },
+    {
+      "name": "seq above bigint",
+      "record": {
+        "seq": "9223372036854775808",
+        "type": "LEDGER_CREATED",
+        "transactionId": null,
+        "createdAt": "2026-01-01T00:00:00.000000Z",
+        "payloadJson": "{\"name\": \"main\", \"metadata\": {}}"
+      }
+    },
+    {
+      "name": "empty type",
+      "record": {
+        "seq": "1",
+        "type": "",
+        "transactionId": null,
+        "createdAt": "2026-01-01T00:00:00.000000Z",
+        "payloadJson": "{\"name\": \"main\", \"metadata\": {}}"
+      }
+    },
+    {
+      "name": "uppercase uuid",
+      "record": {
+        "seq": "1",
+        "type": "LEDGER_CREATED",
+        "transactionId": "01930000-0000-7000-8000-00000000000A",
+        "createdAt": "2026-01-01T00:00:00.000000Z",
+        "payloadJson": "{\"name\": \"main\", \"metadata\": {}}"
+      }
+    },
+    {
+      "name": "milliseconds only",
+      "record": {
+        "seq": "1",
+        "type": "LEDGER_CREATED",
+        "transactionId": null,
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "payloadJson": "{\"name\": \"main\", \"metadata\": {}}"
+      }
+    },
+    {
+      "name": "offset instead of Z",
+      "record": {
+        "seq": "1",
+        "type": "LEDGER_CREATED",
+        "transactionId": null,
+        "createdAt": "2026-01-01T00:00:00.000000+00:00",
+        "payloadJson": "{\"name\": \"main\", \"metadata\": {}}"
+      }
+    },
+    {
+      "name": "impossible date",
+      "record": {
+        "seq": "1",
+        "type": "LEDGER_CREATED",
+        "transactionId": null,
+        "createdAt": "2026-02-30T00:00:00.000000Z",
+        "payloadJson": "{\"name\": \"main\", \"metadata\": {}}"
+      }
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "anchors": [
+    {
+      "header": {
+        "schemeVersion": 1,
+        "hashAlgorithm": "sha-256",
+        "signatureAlgorithm": "ml-dsa-65",
+        "keyId": "anchor-test-1",
+        "organizationId": "01930000-0000-7000-8000-000000000001",
+        "ledgerId": "01930000-0000-7000-8000-000000000002",
+        "fromSeq": "1",
+        "toSeq": "2",
+        "signedAt": "2026-02-01T00:00:00.000000Z",
+        "previousDigest": null,
+        "root": "a8aeda20963807bb75e7c847fa35b85a253d93da93cb75d4a098fb853dea18ab"
+      },
+      "canonical": "{\"domain\":\"daric.ledger.anchor\",\"fromSeq\":\"1\",\"hashAlgorithm\":\"sha-256\",\"keyId\":\"anchor-test-1\",\"ledgerId\":\"01930000-0000-7000-8000-000000000002\",\"organizationId\":\"01930000-0000-7000-8000-000000000001\",\"previousDigest\":null,\"root\":\"a8aeda20963807bb75e7c847fa35b85a253d93da93cb75d4a098fb853dea18ab\",\"schemeVersion\":1,\"signatureAlgorithm\":\"ml-dsa-65\",\"signedAt\":\"2026-02-01T00:00:00.000000Z\",\"toSeq\":\"2\"}",
+      "digestSha256": "23628a8f027bf7a0f281d38bf01372a02fa97038ce9d443421a0b688f53781b5"
+    },
+    {
+      "header": {
+        "schemeVersion": 1,
+        "hashAlgorithm": "sha-256",
+        "signatureAlgorithm": "ml-dsa-65",
+        "keyId": "anchor-test-1",
+        "organizationId": "01930000-0000-7000-8000-000000000001",
+        "ledgerId": "01930000-0000-7000-8000-000000000002",
+        "fromSeq": "3",
+        "toSeq": "3",
+        "signedAt": "2026-02-01T00:01:00.000000Z",
+        "previousDigest": "23628a8f027bf7a0f281d38bf01372a02fa97038ce9d443421a0b688f53781b5",
+        "root": "e44b6d98ac74148d9e88b25553c6f722ac302a5db753c4548b90ee62b7cfddda"
+      },
+      "canonical": "{\"domain\":\"daric.ledger.anchor\",\"fromSeq\":\"3\",\"hashAlgorithm\":\"sha-256\",\"keyId\":\"anchor-test-1\",\"ledgerId\":\"01930000-0000-7000-8000-000000000002\",\"organizationId\":\"01930000-0000-7000-8000-000000000001\",\"previousDigest\":\"23628a8f027bf7a0f281d38bf01372a02fa97038ce9d443421a0b688f53781b5\",\"root\":\"e44b6d98ac74148d9e88b25553c6f722ac302a5db753c4548b90ee62b7cfddda\",\"schemeVersion\":1,\"signatureAlgorithm\":\"ml-dsa-65\",\"signedAt\":\"2026-02-01T00:01:00.000000Z\",\"toSeq\":\"3\"}",
+      "digestSha256": "3576316292de3f8c18535481e7ad363f23dbd1ef6db7f8d76e6150662539af46"
+    }
+  ]
+}
