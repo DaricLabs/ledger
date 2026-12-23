@@ -128,7 +128,7 @@ The public keys a reader trusts come from this file, shipped with the program. T
 }
 ```
 
-Every member is required and an unknown member is an error, so a misspelt `revokedAt` cannot be ignored. `keyId` is unique and matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. `publicKey` MUST NOT be a private key. Times have the format of `createdAt`, and `validUntil`, when set, is after `validFrom`.
+Every member is required and an unknown member is an error, so a misspelt `revokedAt` cannot be ignored. `keyId` is unique and matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. `publicKey` MUST be exactly one `PUBLIC KEY` PEM block, with nothing else but white space around it, so private key material cannot ride along. Times have the format of `createdAt`, and `validUntil`, when set, is after `validFrom`.
 
 A signature is checked in this order:
 

@@ -8,9 +8,19 @@ import { CanonicalizationError } from '../errors/canonicalization.error.js';
  * `JSON.stringify` would (`undefined` members, `toJSON`, `NaN` as `null`),
  * because a hash must cover exactly what the caller passed in.
  *
- * @throws {CanonicalizationError} If the value is not a JSON value.
+ * @throws {CanonicalizationError} If the value is not a JSON value, or
+ * contains itself.
  */
 export function canonicalizeJson(value: unknown): string {
+  return canonicalizeValue(value, new Set());
+}
+
+/**
+ * `ancestors` holds the containers that are being written right now, from the
+ * outermost down. A container met again there contains itself. A container
+ * that is only shared (met twice, side by side) is not in the set any more.
+ */
+function canonicalizeValue(value: unknown, ancestors: Set<object>): string {
   switch (typeof value) {
     case 'boolean':
       return value ? 'true' : 'false';
@@ -23,17 +33,23 @@ export function canonicalizeJson(value: unknown): string {
     case 'string':
       return canonicalizeString(value);
     case 'object':
-      if (value === null) {
-        return 'null';
-      }
-      if (Array.isArray(value)) {
-        // `Array.from` also visits holes, which `map` would skip.
-        return `[${Array.from(value, (item: unknown) => canonicalizeJson(item)).join(',')}]`;
-      }
-      return canonicalizeObject(value);
+      return value === null ? 'null' : canonicalizeContainer(value, ancestors);
     default:
       throw new CanonicalizationError(`A value of type ${typeof value} is not JSON`);
   }
+}
+
+function canonicalizeContainer(value: object, ancestors: Set<object>): string {
+  if (ancestors.has(value)) {
+    throw new CanonicalizationError('A value must not contain itself');
+  }
+  ancestors.add(value);
+  const text = Array.isArray(value)
+    ? // `Array.from` also visits holes, which `map` would skip.
+      `[${Array.from(value, (item: unknown) => canonicalizeValue(item, ancestors)).join(',')}]`
+    : canonicalizeObject(value, ancestors);
+  ancestors.delete(value);
+  return text;
 }
 
 function canonicalizeString(value: string): string {
@@ -43,14 +59,14 @@ function canonicalizeString(value: string): string {
   return JSON.stringify(value);
 }
 
-function canonicalizeObject(value: object): string {
+function canonicalizeObject(value: object, ancestors: Set<object>): string {
   if (!isPlainObject(value)) {
     throw new CanonicalizationError('Only plain objects are JSON objects');
   }
   // The default sort compares UTF-16 code units, the order RFC 8785 asks for.
   const members = Object.keys(value)
     .sort()
-    .map((key) => `${canonicalizeString(key)}:${canonicalizeJson(value[key])}`);
+    .map((key) => `${canonicalizeString(key)}:${canonicalizeValue(value[key], ancestors)}`);
   return `{${members.join(',')}}`;
 }
 

@@ -37,6 +37,12 @@ describe('PinnedKeyRing', () => {
     ['an unknown member', keyFile(keyEntry(key, { revokedat: null }))],
     ['a missing member', keyFile(keyEntry(key, { revokedAt: undefined }))],
     ['a private key', keyFile(keyEntry(key, { publicKey: key.privateKey }))],
+    [
+      'a private key after a public key',
+      keyFile(keyEntry(key, { publicKey: key.publicKey + key.privateKey })),
+    ],
+    ['two public keys', keyFile(keyEntry(key, { publicKey: key.publicKey + key.publicKey }))],
+    ['text before the key', keyFile(keyEntry(key, { publicKey: `x\n${key.publicKey}` }))],
     ['a key of another type', keyFile(keyEntry(key, { publicKey: ed25519.publicKey }))],
     [
       'a validity that ends first',

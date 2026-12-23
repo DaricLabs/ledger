@@ -15,10 +15,18 @@ export class MlDsa65SignatureVerifier implements ISignatureVerifier {
   }
 }
 
+/**
+ * Exactly one `PUBLIC KEY` block and nothing else but white space. The body
+ * cannot hold `-`, so a second block, of any kind, cannot hide inside it.
+ */
+const PUBLIC_KEY_PEM =
+  /^\s*-----BEGIN PUBLIC KEY-----[A-Za-z0-9+/=\s]+-----END PUBLIC KEY-----\s*$/;
+
 function parsePublicKey(pem: string): KeyObject {
-  // `createPublicKey` also takes a private key and derives the public half, so
-  // the label is checked first: a private key must never end up in a key file.
-  if (!pem.startsWith('-----BEGIN PUBLIC KEY-----')) {
+  // `createPublicKey` also takes a private key and derives the public half, and
+  // reads only the first block of a text. So the whole text is checked first: a
+  // private key must never end up in a key file, not even after a public one.
+  if (!PUBLIC_KEY_PEM.test(pem)) {
     throw new InvalidPinnedKeysError('A public key must be an SPKI PEM text');
   }
   let publicKey: KeyObject;
