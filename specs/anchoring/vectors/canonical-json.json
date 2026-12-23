@@ -1,0 +1,24 @@
+{
+  "cases": [
+    {
+      "name": "RFC 8785 3.2.2: numbers, string escapes, literals",
+      "input": "{\"numbers\":[333333333.33333329,1E30,4.50,2e-3,0.000000000000000000000000001],\"string\":\"\\u20ac$\\u000F\\u000aA'\\u0042\\u0022\\u005c\\\\\\\"\\/\",\"literals\":[null,true,false]}",
+      "canonical": "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}"
+    },
+    {
+      "name": "RFC 8785 3.2.3: members sort by UTF-16 code units",
+      "input": "{\"\\u20ac\":\"Euro Sign\",\"\\r\":\"Carriage Return\",\"\\ufb33\":\"Hebrew Letter Dalet With Dagesh\",\"1\":\"One\",\"\\ud83d\\ude00\":\"Emoji: Grinning Face\",\"\\u0080\":\"Control\",\"\\u00f6\":\"Latin Small Letter O With Diaeresis\"}",
+      "canonical": "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\":\"Control\",\"ö\":\"Latin Small Letter O With Diaeresis\",\"€\":\"Euro Sign\",\"😀\":\"Emoji: Grinning Face\",\"דּ\":\"Hebrew Letter Dalet With Dagesh\"}"
+    },
+    {
+      "name": "ECMAScript number forms",
+      "input": "[-0,1e21,1e-7,1.0,100e-2,9007199254740992]",
+      "canonical": "[0,1e+21,1e-7,1,1,9007199254740992]"
+    },
+    {
+      "name": "nested and empty containers",
+      "input": "{ \"b\": {}, \"a\": [ { \"d\": [], \"c\": \"\" } ] }",
+      "canonical": "{\"a\":[{\"c\":\"\",\"d\":[]}],\"b\":{}}"
+    }
+  ]
+}
