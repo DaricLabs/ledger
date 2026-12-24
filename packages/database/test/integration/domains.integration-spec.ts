@@ -89,6 +89,16 @@ const CASES: DomainCase[] = [
     valid: [Buffer.alloc(32, 1)],
     invalid: [Buffer.alloc(0), Buffer.alloc(31, 1), Buffer.alloc(33, 1)],
   },
+  {
+    domain: 'hash_digest',
+    valid: [Buffer.alloc(32, 1), Buffer.alloc(48, 1), Buffer.alloc(64, 1)],
+    invalid: [Buffer.alloc(0), Buffer.alloc(31, 1), Buffer.alloc(65, 1)],
+  },
+  {
+    domain: 'algorithm_name',
+    valid: ['sha-256', 'ml-dsa-65', 'a', 'a'.repeat(64)],
+    invalid: ['', 'SHA-256', '-sha', 'sha_256', 'sha 256', 'a'.repeat(65)],
+  },
 ];
 
 describe('domains', () => {

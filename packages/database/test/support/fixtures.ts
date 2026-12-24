@@ -1,5 +1,5 @@
 import { randomBytes, randomUUIDv7 } from 'node:crypto';
-import type { Kysely, Transaction } from 'kysely';
+import type { Insertable, Kysely, Transaction } from 'kysely';
 import type { DB } from '../../src/storage.js';
 import { inTenant } from './db.js';
 
@@ -115,22 +115,65 @@ export function sha256Like(fill: number): Buffer {
   return Buffer.alloc(32, fill);
 }
 
+type AnchorColumns = Omit<
+  Insertable<DB['ledger_audit_anchors']>,
+  'id' | 'organization_id' | 'ledger_id' | 'from_log_seq' | 'to_log_seq'
+>;
+
+/**
+ * Inserts one anchor over the entries `from`..`to` and returns its id. `trx`
+ * must come from the anchor role: `ledger_runtime` cannot add anchors.
+ *
+ * The digests and the signature are placeholders. The database checks their
+ * shape and the chain, it cannot check the cryptography.
+ */
 export async function insertAnchor(
   trx: Transaction<DB>,
   organizationId: string,
   ledgerId: string,
-  values: { from: number; to: number; root?: Buffer; previous?: Buffer | null },
-): Promise<void> {
+  values: { from: number; to: number } & Partial<AnchorColumns>,
+): Promise<string> {
+  const { from, to, ...columns } = values;
+  const id = randomUUIDv7();
   await trx
     .insertInto('ledger_audit_anchors')
     .values({
-      id: randomUUIDv7(),
+      id,
       organization_id: organizationId,
       ledger_id: ledgerId,
-      from_log_seq: values.from,
-      to_log_seq: values.to,
-      root_hash: values.root ?? sha256Like(1),
-      previous_root_hash: values.previous ?? null,
+      from_log_seq: from,
+      to_log_seq: to,
+      scheme_version: 1,
+      hash_algorithm: 'sha-256',
+      signature_algorithm: 'ml-dsa-65',
+      key_id: 'anchor-test',
+      signed_at: '2026-02-01T00:00:00.000000Z',
+      root_hash: sha256Like(1),
+      anchor_digest: sha256Like(2),
+      signature: Buffer.alloc(3309, 3),
+      ...columns,
+    })
+    .execute();
+  return id;
+}
+
+/** Inserts one publication receipt for an anchor. Needs the anchor role too. */
+export async function insertPublication(
+  trx: Transaction<DB>,
+  organizationId: string,
+  ledgerId: string,
+  anchorId: string,
+  values: { provider?: string; reference?: string } = {},
+): Promise<void> {
+  await trx
+    .insertInto('anchor_publications')
+    .values({
+      organization_id: organizationId,
+      ledger_id: ledgerId,
+      anchor_id: anchorId,
+      provider: values.provider ?? 'test-provider',
+      provider_reference: values.reference ?? 'ref-1',
+      provider_timestamp: '2026-02-01T00:00:01.000000Z',
     })
     .execute();
 }
@@ -215,17 +258,21 @@ export interface SeededTenant {
   organizationId: string;
   ledgerId: string;
   transactionId: string;
+  anchor: { id: string; toSeq: number; digest: Buffer };
 }
 
 /**
- * Creates a tenant with exactly one row in every table, in a single transaction.
- * Used to prove that other tenants cannot see or change any of it.
+ * Creates a tenant with at least one row in every table. Used to prove that
+ * other tenants cannot see or change any of it.
+ *
+ * Two transactions, because two roles write: `ledger_runtime` the ledger data,
+ * then `ledger_anchor` the anchor and its publication.
  */
 export async function seedTenant(
-  db: Kysely<DB>,
+  dbs: { runtime: Kysely<DB>; anchor: Kysely<DB> },
   organizationId: string = randomUUIDv7(),
 ): Promise<SeededTenant> {
-  return inTenant(db, organizationId, async (trx) => {
+  const seeded = await inTenant(dbs.runtime, organizationId, async (trx) => {
     const ledger = await insertLedger(trx, organizationId);
     await insertAccount(trx, organizationId, ledger.id, 'world', { allowOverdraft: true });
     await insertAccount(trx, organizationId, ledger.id, 'users:1');
@@ -241,9 +288,27 @@ export async function seedTenant(
       })
       .execute();
     const seq = await insertLog(trx, organizationId, ledger.id, { transactionId });
-    await insertAnchor(trx, organizationId, ledger.id, { from: seq, to: seq });
     await insertOutboxEvent(trx, organizationId, ledger.id);
     await insertIdempotencyKey(trx, organizationId, ledger.id, { transaction_id: transactionId });
-    return { organizationId, ledgerId: ledger.id, transactionId };
+    return { ledgerId: ledger.id, transactionId, seq };
   });
+
+  const { ledgerId, transactionId, seq } = seeded;
+  const digest = sha256Like(2);
+  const anchorId = await inTenant(dbs.anchor, organizationId, async (trx) => {
+    const id = await insertAnchor(trx, organizationId, ledgerId, {
+      from: seq,
+      to: seq,
+      anchor_digest: digest,
+    });
+    await insertPublication(trx, organizationId, ledgerId, id);
+    return id;
+  });
+
+  return {
+    organizationId,
+    ledgerId,
+    transactionId,
+    anchor: { id: anchorId, toSeq: seq, digest },
+  };
 }

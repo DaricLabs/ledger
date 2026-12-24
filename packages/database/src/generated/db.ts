@@ -38,6 +38,22 @@ export interface Accounts {
   organization_id: string;
 }
 
+export interface AnchorPublications {
+  anchor_id: string;
+  ledger_id: string;
+  organization_id: string;
+  provider: string;
+  /**
+   * What the provider calls the published record, used to find it again.
+   */
+  provider_reference: string;
+  /**
+   * When the provider says it accepted the record.
+   */
+  provider_timestamp: Timestamp;
+  published_at: Generated<Timestamp>;
+}
+
 export interface Balances {
   account_address: string;
   /**
@@ -81,22 +97,38 @@ export interface IdempotencyKeys {
 }
 
 export interface LedgerAuditAnchors {
+  /**
+   * Hash of the signed header. Names this anchor: the next one links to it.
+   */
+  anchor_digest: Buffer;
   created_at: Generated<Timestamp>;
   /**
    * First ledger_logs.seq covered by this anchor (inclusive).
    */
   from_log_seq: Int8;
+  hash_algorithm: string;
   id: string;
+  key_id: string;
   ledger_id: string;
   organization_id: string;
   /**
-   * Root hash of the previous anchor; NULL for the first anchor in a ledger.
+   * anchor_digest of the previous anchor; NULL for the first anchor in a ledger.
    */
-  previous_root_hash: Buffer | null;
+  previous_anchor_digest: Buffer | null;
   /**
-   * SHA-256 batch root hash (32 bytes) for anchored ledger logs.
+   * Merkle root of the anchored ledger_logs entries, made with hash_algorithm.
    */
   root_hash: Buffer;
+  scheme_version: number;
+  /**
+   * Signature over the header bytes (not over anchor_digest), made with the private key that key_id names.
+   */
+  signature: Buffer;
+  signature_algorithm: string;
+  /**
+   * Clock of the signer, part of the signed header. created_at is the clock of the database and is not signed.
+   */
+  signed_at: Timestamp;
   /**
    * Last ledger_logs.seq covered by this anchor (inclusive).
    */
@@ -207,6 +239,7 @@ export interface Transactions {
 
 export interface DB {
   accounts: Accounts;
+  anchor_publications: AnchorPublications;
   balances: Balances;
   idempotency_keys: IdempotencyKeys;
   ledger_audit_anchors: LedgerAuditAnchors;

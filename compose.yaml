@@ -45,6 +45,8 @@ services:
         '-v', 'migrator_password=${LEDGER_MIGRATOR_PASSWORD:-password}',
         '-v', 'runtime_password=${LEDGER_RUNTIME_PASSWORD:-password}',
         '-v', 'relay_password=${LEDGER_RELAY_PASSWORD:-password}',
+        '-v', 'anchor_password=${LEDGER_ANCHOR_PASSWORD:-password}',
+        '-v', 'verifier_password=${LEDGER_VERIFIER_PASSWORD:-password}',
         '-f', '/bootstrap/0001_roles.sql',
       ]
 

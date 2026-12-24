@@ -1,9 +1,19 @@
 import { sql, type Kysely, type Transaction } from 'kysely';
 import type { DB } from '../../src/storage.js';
-import { createMigratorDb, createRuntimeDb, inTenant } from '../support/db.js';
+import { createAnchorDb, createMigratorDb, createRuntimeDb, inTenant } from '../support/db.js';
 import { seedTenant, type SeededTenant } from '../support/fixtures.js';
 
-const APPEND_ONLY_TABLES = ['postings', 'ledger_logs', 'ledger_audit_anchors'] as const;
+const APPEND_ONLY_TABLES = [
+  'postings',
+  'ledger_logs',
+  'ledger_audit_anchors',
+  'anchor_publications',
+] as const;
+
+/** A time column of the table, for an UPDATE that would change nothing. */
+function timeColumn(table: (typeof APPEND_ONLY_TABLES)[number]): string {
+  return table === 'anchor_publications' ? 'published_at' : 'created_at';
+}
 
 // About TRUNCATE: Postgres itself refuses a plain TRUNCATE on a table that other
 // tables point to (error 0A000), before any trigger runs. TRUNCATE ... CASCADE
@@ -15,16 +25,18 @@ class RollbackAfterAttempt extends Error {}
 describe('append-only protection', () => {
   let runtime: Kysely<DB>;
   let migrator: Kysely<DB>;
+  let anchor: Kysely<DB>;
   let tenant: SeededTenant;
 
   beforeAll(async () => {
     runtime = createRuntimeDb(2);
     migrator = createMigratorDb(2);
-    tenant = await seedTenant(runtime);
+    anchor = createAnchorDb(2);
+    tenant = await seedTenant({ runtime, anchor });
   });
 
   afterAll(async () => {
-    await Promise.all([runtime.destroy(), migrator.destroy()]);
+    await Promise.all([runtime.destroy(), migrator.destroy(), anchor.destroy()]);
   });
 
   /**
@@ -54,7 +66,7 @@ describe('append-only protection', () => {
       it('rejects UPDATE', async () => {
         await expect(
           attempt(migrator, (trx) =>
-            sql`update ${sql.table(table)} set created_at = created_at`.execute(trx),
+            sql`update ${sql.table(table)} set ${sql.ref(timeColumn(table))} = now()`.execute(trx),
           ),
         ).rejects.toMatchObject(refused);
       });
@@ -118,11 +130,27 @@ describe('append-only protection', () => {
     });
   });
 
+  // The anchor worker writes these two tables, but it may only add rows.
+  describe.each(['ledger_audit_anchors', 'anchor_publications'] as const)(
+    'privileges stop the anchor role: %s',
+    (table) => {
+      it.each([
+        ['UPDATE', `update ${table} set ${timeColumn(table)} = now()`],
+        ['DELETE', `delete from ${table}`],
+        ['TRUNCATE', `truncate ${table}`],
+      ])('rejects %s', async (_command, statement) => {
+        await expect(
+          attempt(anchor, (trx) => sql.raw(statement).execute(trx)),
+        ).rejects.toMatchObject({ code: '42501' });
+      });
+    },
+  );
+
   // The app role is stopped earlier, by missing privileges: a second lock.
   describe('privileges stop the app role', () => {
     describe.each(APPEND_ONLY_TABLES)('%s', (table) => {
       it.each([
-        ['UPDATE', `update ${table} set created_at = created_at`],
+        ['UPDATE', `update ${table} set ${timeColumn(table)} = now()`],
         ['DELETE', `delete from ${table}`],
         ['TRUNCATE', `truncate ${table}`],
         ['TRUNCATE ... CASCADE', `truncate ${table} cascade`],

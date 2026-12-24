@@ -17,6 +17,12 @@ export const testDatabaseUrls = {
   relay:
     process.env.TEST_LEDGER_RELAY_DATABASE_URL ??
     'postgres://ledger_relay:password@127.0.0.1:5433/ledger',
+  anchor:
+    process.env.TEST_LEDGER_ANCHOR_DATABASE_URL ??
+    'postgres://ledger_anchor:password@127.0.0.1:5433/ledger',
+  verifier:
+    process.env.TEST_LEDGER_VERIFIER_DATABASE_URL ??
+    'postgres://ledger_verifier:password@127.0.0.1:5433/ledger',
   superuser:
     process.env.TEST_LEDGER_SUPERUSER_DATABASE_URL ??
     'postgres://postgres:postgres@127.0.0.1:5433/ledger',

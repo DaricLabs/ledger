@@ -14,8 +14,8 @@ import type { LedgerDatabase } from './connection.js';
  *   membership of another role counts too. This is the `ledger_migrator` case.
  *
  * The role name in the connection URL is only a hint; this asks Postgres itself,
- * and compares the answer with the role the app is meant to use. Both safe
- * roles pass the checks above, so only this comparison catches an app that
+ * and compares the answer with the role the app is meant to use. Every app
+ * role passes the checks above, so only this comparison catches an app that
  * connects as another safe role, for example the relay as `ledger_runtime`.
  *
  * Call it once at startup. The error message has the role name only, never

@@ -22,8 +22,11 @@
 --   gets a per-ledger, gap-free `seq` (assigned by trigger under a lock on
 --   the ledgers row), so seq order equals COMMIT order. A plain identity id
 --   cannot give that guarantee. ledger_audit_anchors are written
---   asynchronously by a worker; each anchor must start at exactly
---   previous.to_log_seq + 1, so no log can be skipped.
+--   asynchronously by the anchor worker; each anchor must start at exactly
+--   previous.to_log_seq + 1, so no log can be skipped, and must name the
+--   digest of the previous one. Anchors are signed outside the database, so
+--   the database is not trusted to check them: specs/anchoring/spec.md says
+--   what is hashed and signed, and the verifier re-computes all of it.
 --
 -- Append-only note:
 --   The append-only triggers stop normal clients. The table owner or a
@@ -102,9 +105,19 @@ create domain money_balance as numeric(78, 0);
 
 create domain sha256_digest as bytea
   check (octet_length(value) = 32);
--- Raw 32-byte SHA-256 digest. Every hash column uses this single bytea
--- representation for compactness and consistency; encode to hex only at
+-- Raw 32-byte SHA-256 digest, for hashes whose algorithm is fixed. Digests are
+-- stored as bytea for compactness and consistency; encode to hex only at
 -- display/logging boundaries (encode(value, 'hex')).
+
+create domain hash_digest as bytea
+  check (octet_length(value) between 32 and 64);
+-- Digest of an anchor hash. Each anchor names its own algorithm, so the length
+-- is a range: 32 bytes (SHA-256) up to 64 bytes (SHA-512).
+
+create domain algorithm_name as text
+  check (value ~ '^[a-z0-9][a-z0-9-]{0,63}$');
+-- Name of a hash or signature algorithm, e.g. sha-256, ml-dsa-65. The list of
+-- known names lives in the application, so a new algorithm needs no migration.
 
 create domain event_type as text
   check (
@@ -312,15 +325,24 @@ create index idx_ledger_logs_transaction
 -- ---------- ledger_audit_anchors -----------------------------------------
 
 create table ledger_audit_anchors (
-  id                  uuidv7 primary key,
-  organization_id     uuidv7 not null,
-  ledger_id           uuidv7 not null,
-  from_log_seq         bigint not null,
-  to_log_seq           bigint not null,
-  root_hash           sha256_digest not null,
-  previous_root_hash  sha256_digest,
-  created_at          timestamptz not null default now(),
+  id                      uuidv7 primary key,
+  organization_id         uuidv7 not null,
+  ledger_id               uuidv7 not null,
+  from_log_seq            bigint not null,
+  to_log_seq              bigint not null,
+  scheme_version          smallint not null,
+  hash_algorithm          algorithm_name not null,
+  signature_algorithm     algorithm_name not null,
+  key_id                  text not null,
+  signed_at               timestamptz not null,
+  root_hash               hash_digest not null,
+  previous_anchor_digest  hash_digest,
+  anchor_digest           hash_digest not null,
+  signature               bytea not null,
+  created_at              timestamptz not null default now(),
 
+  unique (organization_id, ledger_id, id),
+  unique (organization_id, ledger_id, from_log_seq),
   unique (organization_id, ledger_id, to_log_seq),
 
   foreign key (organization_id, ledger_id)
@@ -333,15 +355,73 @@ create table ledger_audit_anchors (
     references ledger_logs (organization_id, ledger_id, seq),
 
   constraint ledger_audit_anchors_range_valid
-    check (from_log_seq <= to_log_seq)
-);
--- Asynchronous batch anchors for tamper-evident auditing. Hash lengths are
--- enforced by the sha256_digest domain (32 bytes each); previous_root_hash
--- is NULL for the first anchor in a ledger.
+    check (from_log_seq <= to_log_seq),
 
-create index idx_ledger_audit_anchors_ledger_to_log
-  on ledger_audit_anchors (organization_id, ledger_id, to_log_seq desc);
--- Supports finding the latest anchor for a ledger.
+  constraint ledger_audit_anchors_scheme_version_positive
+    check (scheme_version >= 1),
+
+  constraint ledger_audit_anchors_key_id_valid
+    check (key_id ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'),
+
+  -- signed_at is hashed as text with a four-digit year. This also refuses
+  -- 'infinity' and BC dates.
+  constraint ledger_audit_anchors_signed_at_in_range
+    check (
+      signed_at >= '0001-01-01 00:00:00+00'
+      and signed_at < '10000-01-01 00:00:00+00'
+    ),
+
+  -- Wide on purpose, so a new algorithm needs no migration (an ML-DSA-65
+  -- signature is 3309 bytes). It only stops junk.
+  constraint ledger_audit_anchors_signature_length
+    check (octet_length(signature) between 64 and 65536),
+
+  -- Both are made with this anchor's hash_algorithm. previous_anchor_digest
+  -- may differ: it uses the algorithm of the previous anchor.
+  constraint ledger_audit_anchors_digest_lengths_match
+    check (octet_length(root_hash) = octet_length(anchor_digest))
+);
+-- Signed batch anchors for tamper-evident auditing, one chain per ledger. The
+-- columns hold the members of the signed header (specs/anchoring/spec.md,
+-- section 5) plus anchor_digest = hash(header) and the signature over the
+-- header. previous_anchor_digest is NULL only for the first anchor of a ledger.
+--
+-- The database cannot compute a digest or check a signature; it keeps the chain
+-- in order. A reader recomputes anchor_digest instead of believing the column.
+--
+-- unique (from_log_seq): two anchors that follow the same one (a fork) start at
+-- the same seq. The chain trigger alone cannot stop that in a REPEATABLE READ
+-- transaction, whose snapshot does not see the other anchor; a unique index does.
+--
+-- unique (to_log_seq) also serves "the latest anchor of a ledger".
+
+
+-- ---------- anchor_publications ------------------------------------------
+
+create table anchor_publications (
+  organization_id     uuidv7 not null,
+  ledger_id           uuidv7 not null,
+  anchor_id           uuidv7 not null,
+  provider            text not null,
+  provider_reference  text not null,
+  provider_timestamp  timestamptz not null,
+  published_at        timestamptz not null default now(),
+
+  primary key (organization_id, ledger_id, anchor_id, provider),
+
+  foreign key (organization_id, ledger_id, anchor_id)
+    references ledger_audit_anchors (organization_id, ledger_id, id),
+
+  constraint anchor_publications_provider_valid
+    check (provider ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
+
+  constraint anchor_publications_provider_reference_length
+    check (length(provider_reference) between 1 and 1024)
+);
+-- One row per anchor that an external provider has accepted: its receipt. An
+-- anchor without a row is not published yet, so the anchor row itself never
+-- changes. These rows are bookkeeping for the publisher, not evidence: the
+-- verifier asks the provider, never this table.
 
 
 -- ---------- outbox_events ------------------------------------------------
@@ -669,6 +749,16 @@ before delete on ledger_audit_anchors
 for each row execute function prevent_row_mutation();
 -- Audit anchors cannot be deleted.
 
+create trigger anchor_publications_no_update
+before update on anchor_publications
+for each row execute function prevent_row_mutation();
+-- Publication receipts cannot be updated.
+
+create trigger anchor_publications_no_delete
+before delete on anchor_publications
+for each row execute function prevent_row_mutation();
+-- Publication receipts cannot be deleted.
+
 create or replace function prevent_row_deletion()
 returns trigger
 language plpgsql
@@ -768,6 +858,10 @@ create trigger ledger_audit_anchors_no_truncate
 before truncate on ledger_audit_anchors
 for each statement execute function prevent_row_mutation();
 
+create trigger anchor_publications_no_truncate
+before truncate on anchor_publications
+for each statement execute function prevent_row_mutation();
+
 create trigger transactions_no_truncate
 before truncate on transactions
 for each statement execute function prevent_row_deletion();
@@ -782,7 +876,7 @@ language plpgsql
 as $$
 declare
   v_lock_key         bigint;
-  v_prev_root_hash   bytea;
+  v_prev_digest      bytea;
   v_prev_to_log_seq  bigint;
 begin
   -- Serialize anchor insertion per ledger. A 64-bit key (hashtextextended)
@@ -795,8 +889,8 @@ begin
   );
   perform pg_advisory_xact_lock(v_lock_key);
 
-  select a.root_hash, a.to_log_seq
-    into v_prev_root_hash, v_prev_to_log_seq
+  select a.anchor_digest, a.to_log_seq
+    into v_prev_digest, v_prev_to_log_seq
   from ledger_audit_anchors a
   where a.organization_id = new.organization_id
     and a.ledger_id = new.ledger_id
@@ -804,15 +898,15 @@ begin
   limit 1;
 
   if not found then
-    if new.previous_root_hash is not null then
-      raise exception 'first audit anchor for ledger must have null previous_root_hash';
+    if new.previous_anchor_digest is not null then
+      raise exception 'first audit anchor for ledger must have null previous_anchor_digest';
     end if;
     if new.from_log_seq <> 1 then
       raise exception 'first audit anchor for ledger must start at log seq 1';
     end if;
   else
-    if new.previous_root_hash is distinct from v_prev_root_hash then
-      raise exception 'audit anchor previous_root_hash does not match previous anchor';
+    if new.previous_anchor_digest is distinct from v_prev_digest then
+      raise exception 'audit anchor previous_anchor_digest does not match previous anchor';
     end if;
     -- ledger_logs.seq is gap-free and follows commit order, so the next
     -- anchor must start exactly after the previous one. No scan needed.
@@ -853,14 +947,15 @@ alter table postings              enable row level security;
 alter table balances              enable row level security;
 alter table ledger_logs           enable row level security;
 alter table ledger_audit_anchors  enable row level security;
+alter table anchor_publications   enable row level security;
 alter table outbox_events         enable row level security;
 alter table idempotency_keys      enable row level security;
 -- RLS is enabled but NOT forced, so the table owner (used by migrations)
 -- still bypasses it. Application connections must use a least-privilege,
--- non-owner role for these policies to take effect. Per-ledger workers (e.g.
--- the audit-anchor worker) simply set the tenant. The one cross-tenant worker,
--- the outbox relay, has its own role (ledger_relay) with its own policies on
--- outbox_events only, see below. No role has BYPASSRLS.
+-- non-owner role for these policies to take effect. Programs that work across
+-- tenants have their own roles with their own policies, see below: the outbox
+-- relay (ledger_relay), the anchor worker (ledger_anchor) and the anchor
+-- verifier (ledger_verifier). No role has BYPASSRLS.
 
 create policy ledgers_tenant_isolation on ledgers
   using (organization_id = current_organization_id())
@@ -887,6 +982,10 @@ create policy ledger_logs_tenant_isolation on ledger_logs
   with check (organization_id = current_organization_id());
 
 create policy ledger_audit_anchors_tenant_isolation on ledger_audit_anchors
+  using (organization_id = current_organization_id())
+  with check (organization_id = current_organization_id());
+
+create policy anchor_publications_tenant_isolation on anchor_publications
   using (organization_id = current_organization_id())
   with check (organization_id = current_organization_id());
 
@@ -936,6 +1035,40 @@ create policy outbox_events_relay_delete_published_only on outbox_events
   for delete to ledger_relay
   using (published_at is not null);
 
+-- The anchor worker looks for unanchored entries in every ledger, so it reads
+-- across tenants. These are SELECT policies only. No policy of this role covers
+-- INSERT, so an insert is checked by the tenant policy alone: the worker must
+-- set the tenant and can write for that tenant only.
+create policy ledgers_anchor_select on ledgers
+  for select to ledger_anchor
+  using (true);
+
+create policy ledger_logs_anchor_select on ledger_logs
+  for select to ledger_anchor
+  using (true);
+
+create policy ledger_audit_anchors_anchor_select on ledger_audit_anchors
+  for select to ledger_anchor
+  using (true);
+
+create policy anchor_publications_anchor_select on anchor_publications
+  for select to ledger_anchor
+  using (true);
+
+-- The verifier checks every ledger. It has its own policies, so that a change
+-- for the anchor worker can never widen what the verifier sees, or the reverse.
+create policy ledgers_verifier_select on ledgers
+  for select to ledger_verifier
+  using (true);
+
+create policy ledger_logs_verifier_select on ledger_logs
+  for select to ledger_verifier
+  using (true);
+
+create policy ledger_audit_anchors_verifier_select on ledger_audit_anchors
+  for select to ledger_verifier
+  using (true);
+
 
 -- ---------- Column comments ----------------------------------------------
 
@@ -970,16 +1103,31 @@ comment on column ledger_logs.type is
   'Synchronous journal mutation type, e.g. TRANSACTION_CREATED.';
 
 comment on column ledger_audit_anchors.root_hash is
-  'SHA-256 batch root hash (32 bytes) for anchored ledger logs.';
+  'Merkle root of the anchored ledger_logs entries, made with hash_algorithm.';
 
-comment on column ledger_audit_anchors.previous_root_hash is
-  'Root hash of the previous anchor; NULL for the first anchor in a ledger.';
+comment on column ledger_audit_anchors.previous_anchor_digest is
+  'anchor_digest of the previous anchor; NULL for the first anchor in a ledger.';
+
+comment on column ledger_audit_anchors.anchor_digest is
+  'Hash of the signed header. Names this anchor: the next one links to it.';
+
+comment on column ledger_audit_anchors.signature is
+  'Signature over the header bytes (not over anchor_digest), made with the private key that key_id names.';
+
+comment on column ledger_audit_anchors.signed_at is
+  'Clock of the signer, part of the signed header. created_at is the clock of the database and is not signed.';
 
 comment on column ledger_audit_anchors.from_log_seq is
   'First ledger_logs.seq covered by this anchor (inclusive).';
 
 comment on column ledger_audit_anchors.to_log_seq is
   'Last ledger_logs.seq covered by this anchor (inclusive).';
+
+comment on column anchor_publications.provider_reference is
+  'What the provider calls the published record, used to find it again.';
+
+comment on column anchor_publications.provider_timestamp is
+  'When the provider says it accepted the record.';
 
 comment on column outbox_events.log_seq is
   'ledger_logs.seq of the log entry written for the same change. With ledger_id it is the stable identity of the event.';
@@ -1024,7 +1172,11 @@ comment on column idempotency_keys.expires_at is
 -- (id, organization_id, ...) can never be rewritten by the app.
 
 -- Append-only tables: read and add only. The triggers above are a second lock.
-grant select, insert on postings, ledger_logs, ledger_audit_anchors to ledger_runtime;
+grant select, insert on postings, ledger_logs to ledger_runtime;
+
+-- Anchors: the app reads them and never writes one. Only ledger_anchor does, so
+-- a compromised API cannot add anchors. anchor_publications is not granted.
+grant select on ledger_audit_anchors to ledger_runtime;
 
 -- ledgers: last_log_seq is NOT updatable by the app. Only the SECURITY DEFINER
 -- trigger function ledger_logs_assign_seq changes it. deleted_at is updatable
@@ -1066,3 +1218,16 @@ grant update (request_hash, transaction_id, created_at, expires_at)
 grant select, delete on outbox_events to ledger_relay;
 grant update (published_at, publish_attempts, next_attempt_at, last_error, poisoned_at)
   on outbox_events to ledger_relay;
+
+-- ledger_anchor (created by bootstrap) is the anchor worker. It reads the
+-- journal and the anchors of all tenants, and adds anchors and publication
+-- receipts for one tenant at a time. It cannot change or delete anything. Of
+-- ledgers it reads only what finding unanchored entries needs, not names or
+-- metadata.
+grant select (organization_id, id, last_log_seq) on ledgers to ledger_anchor;
+grant select on ledger_logs to ledger_anchor;
+grant select, insert on ledger_audit_anchors, anchor_publications to ledger_anchor;
+
+-- ledger_verifier (created by bootstrap) is the anchor verifier: read only.
+grant select (organization_id, id, last_log_seq) on ledgers to ledger_verifier;
+grant select on ledger_logs, ledger_audit_anchors to ledger_verifier;

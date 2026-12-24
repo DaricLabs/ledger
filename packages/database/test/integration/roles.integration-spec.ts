@@ -1,6 +1,12 @@
 import { sql, type Kysely } from 'kysely';
 import type { DB } from '../../src/storage.js';
-import { createMigratorDb, createRelayDb, createRuntimeDb } from '../support/db.js';
+import {
+  createAnchorDb,
+  createMigratorDb,
+  createRelayDb,
+  createRuntimeDb,
+  createVerifierDb,
+} from '../support/db.js';
 
 type Privilege = 'SELECT' | 'INSERT' | 'UPDATE' | 'DELETE' | 'TRUNCATE' | 'REFERENCES' | 'TRIGGER';
 const ALL_PRIVILEGES: Privilege[] = [
@@ -18,10 +24,19 @@ interface ExpectedAccess {
   table: Privilege[];
   /** Columns the role may UPDATE. */
   updatableColumns: string[];
+  /** Columns the role may SELECT, when it may not read the whole table. */
+  selectableColumns?: string[];
 }
 
 const NO_ACCESS: ExpectedAccess = { table: [], updatableColumns: [] };
 const READ_AND_ADD: Privilege[] = ['SELECT', 'INSERT'];
+const READ_ONLY: ExpectedAccess = { table: ['SELECT'], updatableColumns: [] };
+/** What the anchor roles see of a ledger: no name and no metadata. */
+const ANCHOR_LEDGER_COLUMNS: ExpectedAccess = {
+  table: [],
+  updatableColumns: [],
+  selectableColumns: ['id', 'last_log_seq', 'organization_id'],
+};
 
 /**
  * The least-privilege access of `ledger_runtime`, written down on purpose.
@@ -40,7 +55,9 @@ const EXPECTED_RUNTIME_ACCESS: Record<string, ExpectedAccess> = {
   // Append-only tables: read and add, never change.
   postings: { table: READ_AND_ADD, updatableColumns: [] },
   ledger_logs: { table: READ_AND_ADD, updatableColumns: [] },
-  ledger_audit_anchors: { table: READ_AND_ADD, updatableColumns: [] },
+  // Only the anchor worker adds anchors, and only it touches publications.
+  ledger_audit_anchors: READ_ONLY,
+  anchor_publications: NO_ACCESS,
   // An expired key is replaced by the next request, and the app deletes expired keys.
   idempotency_keys: {
     table: ['SELECT', 'INSERT', 'DELETE'],
@@ -69,23 +86,42 @@ const EXPECTED_RELAY_ACCESS: Record<string, ExpectedAccess> = {
   },
 };
 
+/** The access of `ledger_anchor`, the anchor worker. It changes and deletes nothing. */
+const EXPECTED_ANCHOR_ACCESS: Record<string, ExpectedAccess> = {
+  ledgers: ANCHOR_LEDGER_COLUMNS,
+  ledger_logs: READ_ONLY,
+  ledger_audit_anchors: { table: READ_AND_ADD, updatableColumns: [] },
+  anchor_publications: { table: READ_AND_ADD, updatableColumns: [] },
+};
+
+/** The access of `ledger_verifier`, the anchor verifier. No writes at all. */
+const EXPECTED_VERIFIER_ACCESS: Record<string, ExpectedAccess> = {
+  ledgers: ANCHOR_LEDGER_COLUMNS,
+  ledger_logs: READ_ONLY,
+  ledger_audit_anchors: READ_ONLY,
+};
+
 describe('database roles and grants', () => {
   let runtime: Kysely<DB>;
   let migrator: Kysely<DB>;
   let relay: Kysely<DB>;
+  let anchor: Kysely<DB>;
+  let verifier: Kysely<DB>;
 
   beforeAll(() => {
     runtime = createRuntimeDb(2);
     migrator = createMigratorDb(2);
     relay = createRelayDb(2);
+    anchor = createAnchorDb(2);
+    verifier = createVerifierDb(2);
   });
 
   afterAll(async () => {
-    await Promise.all([runtime.destroy(), migrator.destroy(), relay.destroy()]);
+    await Promise.all([runtime, migrator, relay, anchor, verifier].map((db) => db.destroy()));
   });
 
   describe('bootstrap', () => {
-    it('creates the three roles without superuser, BYPASSRLS, CREATEDB or CREATEROLE', async () => {
+    it('creates the roles without superuser, BYPASSRLS, CREATEDB or CREATEROLE', async () => {
       const { rows } = await sql<{
         rolname: string;
         rolsuper: boolean;
@@ -95,33 +131,27 @@ describe('database roles and grants', () => {
       }>`
         select rolname, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole
         from pg_roles
-        where rolname in ('ledger_migrator', 'ledger_relay', 'ledger_runtime')
+        where rolname in (
+          'ledger_anchor', 'ledger_migrator', 'ledger_relay', 'ledger_runtime', 'ledger_verifier'
+        )
         order by rolname
       `.execute(runtime);
 
-      expect(rows).toEqual([
-        {
-          rolname: 'ledger_migrator',
+      expect(rows).toEqual(
+        [
+          'ledger_anchor',
+          'ledger_migrator',
+          'ledger_relay',
+          'ledger_runtime',
+          'ledger_verifier',
+        ].map((rolname) => ({
+          rolname,
           rolsuper: false,
           rolbypassrls: false,
           rolcreatedb: false,
           rolcreaterole: false,
-        },
-        {
-          rolname: 'ledger_relay',
-          rolsuper: false,
-          rolbypassrls: false,
-          rolcreatedb: false,
-          rolcreaterole: false,
-        },
-        {
-          rolname: 'ledger_runtime',
-          rolsuper: false,
-          rolbypassrls: false,
-          rolcreatedb: false,
-          rolcreaterole: false,
-        },
-      ]);
+        })),
+      );
     });
 
     it('lets the migrator own every table, so the runtime role is never the owner', async () => {
@@ -136,6 +166,8 @@ describe('database roles and grants', () => {
     it.each([
       ['runtime', () => runtime],
       ['relay', () => relay],
+      ['anchor', () => anchor],
+      ['verifier', () => verifier],
     ])('does not let the %s role create objects in the public schema', async (_name, getDb) => {
       await expect(
         sql`create table must_not_create (id int)`.execute(getDb()),
@@ -167,6 +199,8 @@ describe('database roles and grants', () => {
   describe.each([
     ['ledger_runtime', EXPECTED_RUNTIME_ACCESS],
     ['ledger_relay', EXPECTED_RELAY_ACCESS],
+    ['ledger_anchor', EXPECTED_ANCHOR_ACCESS],
+    ['ledger_verifier', EXPECTED_VERIFIER_ACCESS],
   ])('%s grants', (role, expectedAccess) => {
     /** What the role may do on `table`; a table missing from the map has no access. */
     const expectedFor = (table: string): ExpectedAccess => expectedAccess[table] ?? NO_ACCESS;
@@ -192,6 +226,32 @@ describe('database roles and grants', () => {
           table,
           granted: [...expectedFor(table).table].sort(),
         });
+      }
+    });
+
+    it('can read exactly the expected columns on every table', async () => {
+      const { rows } = await sql<{ table_name: string; column_name: string; can_select: boolean }>`
+        select c.relname as table_name, a.attname as column_name,
+               has_column_privilege(${role}, c.oid, a.attnum, 'SELECT') as can_select
+        from pg_class c
+        join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+        where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
+      `.execute(migrator);
+
+      const tables = [...new Set(rows.map((r) => r.table_name))];
+      expect(tables.length).toBeGreaterThan(0);
+      for (const table of tables) {
+        const columns = rows.filter((r) => r.table_name === table);
+        const readable = columns
+          .filter((r) => r.can_select)
+          .map((r) => r.column_name)
+          .sort();
+        const { table: privileges, selectableColumns = [] } = expectedFor(table);
+        const expected = privileges.includes('SELECT')
+          ? columns.map((r) => r.column_name)
+          : selectableColumns;
+
+        expect({ table, readable }).toEqual({ table, readable: [...expected].sort() });
       }
     });
 
