@@ -94,6 +94,50 @@ The canonical JSON of an object with exactly these members:
 
 A header starts with `{` (`0x7B`), so it can never be read as a leaf (`0x00`) or a node (`0x01`).
 
+### Stored in PostgreSQL
+
+A row of `ledger_audit_anchors` holds one signed anchor. Each header member except `domain` comes from a column:
+
+| Member               | Column                   |
+| :------------------- | :----------------------- |
+| `schemeVersion`      | `scheme_version`         |
+| `hashAlgorithm`      | `hash_algorithm`         |
+| `signatureAlgorithm` | `signature_algorithm`    |
+| `keyId`              | `key_id`                 |
+| `organizationId`     | `organization_id`        |
+| `ledgerId`           | `ledger_id`              |
+| `fromSeq`            | `from_log_seq`           |
+| `toSeq`              | `to_log_seq`             |
+| `signedAt`           | `signed_at`              |
+| `previousDigest`     | `previous_anchor_digest` |
+| `root`               | `root_hash`              |
+
+`signature` holds the signature. `anchor_digest` holds the digest, so that the next anchor can be checked against it and it can be published; it is not part of the header, and a reader MUST compute it again instead of believing it.
+
+`signed_at` is written and read as text, like `created_at` of a journal entry (section 3):
+
+```sql
+select organization_id::text,
+       ledger_id::text,
+       from_log_seq::text,
+       to_log_seq::text,
+       scheme_version,
+       hash_algorithm,
+       signature_algorithm,
+       key_id,
+       case
+         when signed_at >= '0001-01-01 00:00:00+00' and signed_at < '10000-01-01 00:00:00+00'
+         then to_char(signed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+       end as signed_at,
+       previous_anchor_digest,
+       root_hash,
+       anchor_digest,
+       signature
+from ledger_audit_anchors
+```
+
+A `NULL` `signed_at` is an error.
+
 ## 6. Chain
 
 - The first anchor of a ledger has `fromSeq` 1 and `previousDigest` null.

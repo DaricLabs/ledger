@@ -14,15 +14,14 @@ async function withDb(url: string, fn: (db: LedgerDatabase) => Promise<void>) {
 }
 
 describe('assertRoleEnforcesRls', () => {
-  it('accepts the ledger_runtime role', async () => {
-    await withDb(testDatabaseUrls.runtime, async (db) => {
-      await expect(assertRoleEnforcesRls(db, 'ledger_runtime')).resolves.toBeUndefined();
-    });
-  });
-
-  it('accepts the ledger_relay role', async () => {
-    await withDb(testDatabaseUrls.relay, async (db) => {
-      await expect(assertRoleEnforcesRls(db, 'ledger_relay')).resolves.toBeUndefined();
+  it.each([
+    ['ledger_runtime', testDatabaseUrls.runtime],
+    ['ledger_relay', testDatabaseUrls.relay],
+    ['ledger_anchor', testDatabaseUrls.anchor],
+    ['ledger_verifier', testDatabaseUrls.verifier],
+  ])('accepts the %s role', async (role, url) => {
+    await withDb(url, async (db) => {
+      await expect(assertRoleEnforcesRls(db, role)).resolves.toBeUndefined();
     });
   });
 

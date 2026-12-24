@@ -1,6 +1,6 @@
 import { sql, type Kysely, type Transaction } from 'kysely';
 import type { DB } from '../../src/storage.js';
-import { createRuntimeDb, inTenant } from '../support/db.js';
+import { createAnchorDb, createRuntimeDb, createVerifierDb, inTenant } from '../support/db.js';
 import {
   insertAccount,
   insertAnchor,
@@ -9,6 +9,7 @@ import {
   insertLog,
   insertOutboxEvent,
   insertPosting,
+  insertPublication,
   insertTransaction,
   seedTenant,
   type SeededTenant,
@@ -22,26 +23,34 @@ const TENANT_TABLES = [
   'balances',
   'ledger_logs',
   'ledger_audit_anchors',
+  'anchor_publications',
   'outbox_events',
   'idempotency_keys',
 ] as const;
+
+// No tenant-scoped role reads publications: ledger_runtime has no grant on them.
+const RUNTIME_READABLE_TABLES = TENANT_TABLES.filter((t) => t !== 'anchor_publications');
 
 // Created by Kysely's migrator to track applied migrations. They hold no tenant data.
 const MIGRATION_TABLES = ['kysely_migration', 'kysely_migration_lock'] as const;
 
 describe('row-level security', () => {
   let db: Kysely<DB>;
+  let anchor: Kysely<DB>;
+  let verifier: Kysely<DB>;
   let tenantA: SeededTenant;
   let tenantB: SeededTenant;
 
   beforeAll(async () => {
     db = createRuntimeDb();
-    tenantA = await seedTenant(db);
-    tenantB = await seedTenant(db);
+    anchor = createAnchorDb();
+    verifier = createVerifierDb(2);
+    tenantA = await seedTenant({ runtime: db, anchor });
+    tenantB = await seedTenant({ runtime: db, anchor });
   });
 
   afterAll(async () => {
-    await db.destroy();
+    await Promise.all([db.destroy(), anchor.destroy(), verifier.destroy()]);
   });
 
   async function organizationIdsSeen(organizationId: string, table: string): Promise<string[]> {
@@ -55,10 +64,15 @@ describe('row-level security', () => {
 
   describe('policies', () => {
     it('covers exactly the tenant tables, which are all the tables with organization_id', async () => {
+      // Not information_schema: it hides the columns that the role cannot read.
       const { rows } = await sql<{ table_name: string }>`
-        select table_name from information_schema.columns
-        where table_schema = 'public' and column_name = 'organization_id'
-        order by table_name
+        select c.relname as table_name
+        from pg_class c
+        join pg_attribute a on a.attrelid = c.oid and not a.attisdropped
+        where c.relnamespace = 'public'::regnamespace
+          and c.relkind in ('r', 'p')
+          and a.attname = 'organization_id'
+        order by c.relname
       `.execute(db);
 
       expect(rows.map((r) => r.table_name)).toEqual([...TENANT_TABLES].sort());
@@ -102,7 +116,7 @@ describe('row-level security', () => {
       expect(policies[0].with_check).toContain('current_organization_id()');
     });
 
-    it('gives only the outbox relay role extra policies, and only on outbox_events', async () => {
+    it('gives extra policies to the cross-tenant roles only, each with its own', async () => {
       const { rows } = await sql<{
         tablename: string;
         policyname: string;
@@ -118,7 +132,22 @@ describe('row-level security', () => {
       `.execute(db);
 
       const relay = { tablename: 'outbox_events', roles: ['ledger_relay'] };
+      const readsAll = (tablename: string, role: 'anchor' | 'verifier') => ({
+        tablename,
+        roles: [`ledger_${role}`],
+        policyname: `${tablename}_${role}_select`,
+        permissive: 'PERMISSIVE',
+        cmd: 'SELECT',
+        qual: 'true',
+      });
       expect(rows).toEqual([
+        readsAll('anchor_publications', 'anchor'),
+        readsAll('ledger_audit_anchors', 'anchor'),
+        readsAll('ledger_audit_anchors', 'verifier'),
+        readsAll('ledger_logs', 'anchor'),
+        readsAll('ledger_logs', 'verifier'),
+        readsAll('ledgers', 'anchor'),
+        readsAll('ledgers', 'verifier'),
         {
           ...relay,
           policyname: 'outbox_events_relay_delete',
@@ -159,7 +188,7 @@ describe('row-level security', () => {
   });
 
   describe('reading', () => {
-    it.each(TENANT_TABLES)('%s: a tenant sees only its own rows', async (table) => {
+    it.each(RUNTIME_READABLE_TABLES)('%s: a tenant sees only its own rows', async (table) => {
       const seenByA = await organizationIdsSeen(tenantA.organizationId, table);
       const seenByB = await organizationIdsSeen(tenantB.organizationId, table);
 
@@ -169,14 +198,17 @@ describe('row-level security', () => {
       expect(new Set(seenByB)).toEqual(new Set([tenantB.organizationId]));
     });
 
-    it.each(TENANT_TABLES)('%s: no tenant set means no rows (fails closed)', async (table) => {
-      // Plain query on the pool: no withTenant, so no tenant is set.
-      const { rows } = await sql<{ count: string }>`
+    it.each(RUNTIME_READABLE_TABLES)(
+      '%s: no tenant set means no rows (fails closed)',
+      async (table) => {
+        // Plain query on the pool: no withTenant, so no tenant is set.
+        const { rows } = await sql<{ count: string }>`
         select count(*) from ${sql.table(table)}
       `.execute(db);
 
-      expect(rows[0].count).toBe('0');
-    });
+        expect(rows[0].count).toBe('0');
+      },
+    );
 
     it('treats an empty tenant id like no tenant', async () => {
       const seen = await organizationIdsSeen('', 'ledgers');
@@ -187,6 +219,58 @@ describe('row-level security', () => {
     it('rejects a tenant id that is not a UUID as soon as a tenant table is read', async () => {
       await expect(organizationIdsSeen('not-a-uuid', 'ledgers')).rejects.toMatchObject({
         code: '22P02',
+      });
+    });
+  });
+
+  describe('the anchor roles read every tenant without setting one', () => {
+    const asAnchor = () => anchor;
+    const asVerifier = () => verifier;
+
+    it.each([
+      ['anchor', 'ledgers', asAnchor],
+      ['anchor', 'ledger_logs', asAnchor],
+      ['anchor', 'ledger_audit_anchors', asAnchor],
+      ['anchor', 'anchor_publications', asAnchor],
+      ['verifier', 'ledgers', asVerifier],
+      ['verifier', 'ledger_logs', asVerifier],
+      ['verifier', 'ledger_audit_anchors', asVerifier],
+    ])('%s: sees both tenants in %s', async (_role, table, getDb) => {
+      const { rows } = await sql<{ organization_id: string }>`
+        select organization_id from ${sql.table(table)}
+        where organization_id in (${tenantA.organizationId}, ${tenantB.organizationId})
+      `.execute(getDb());
+
+      expect(new Set(rows.map((r) => r.organization_id))).toEqual(
+        new Set([tenantA.organizationId, tenantB.organizationId]),
+      );
+    });
+
+    it.each([
+      ['anchor', () => anchor],
+      ['verifier', () => verifier],
+    ])('%s: cannot read the name or the metadata of a ledger', async (_role, getDb) => {
+      for (const column of ['name', 'metadata']) {
+        await expect(
+          sql`select ${sql.ref(column)} from ledgers`.execute(getDb()),
+        ).rejects.toMatchObject({ code: '42501' });
+      }
+    });
+
+    it('anchor: cannot add an anchor without setting a tenant (fails closed)', async () => {
+      const { organizationId, ledgerId, anchor: previous } = tenantA;
+
+      await expect(
+        anchor.transaction().execute((trx) =>
+          insertAnchor(trx, organizationId, ledgerId, {
+            from: previous.toSeq + 1,
+            to: previous.toSeq + 1,
+            previous_anchor_digest: previous.digest,
+          }),
+        ),
+      ).rejects.toMatchObject({
+        code: '42501',
+        message: expect.stringContaining('row-level security'),
       });
     });
   });
@@ -213,8 +297,18 @@ describe('row-level security', () => {
           })
           .execute(),
       ledger_logs: (trx, b) => insertLog(trx, b.organizationId, b.ledgerId),
+      // A correct next link of tenant B's chain, so only the policy can refuse it.
+      // The anchor role reads B's anchors, so the chain trigger sees them.
       ledger_audit_anchors: (trx, b) =>
-        insertAnchor(trx, b.organizationId, b.ledgerId, { from: 1, to: 1 }),
+        insertAnchor(trx, b.organizationId, b.ledgerId, {
+          from: b.anchor.toSeq + 1,
+          to: b.anchor.toSeq + 1,
+          previous_anchor_digest: b.anchor.digest,
+        }),
+      anchor_publications: (trx, b) =>
+        insertPublication(trx, b.organizationId, b.ledgerId, b.anchor.id, {
+          provider: 'second-provider',
+        }),
       // Point to tenant B's first log entry. Without a seq the helper would add
       // a log entry first, and that insert would be refused instead of this one.
       outbox_events: (trx, b) =>
@@ -228,8 +322,12 @@ describe('row-level security', () => {
     it.each(TENANT_TABLES.filter((t) => t !== 'balances'))(
       '%s: a tenant cannot insert a row for another tenant',
       async (table) => {
+        // Anchors and publications are written by the anchor role only.
+        const writer =
+          table === 'ledger_audit_anchors' || table === 'anchor_publications' ? anchor : db;
+
         await expect(
-          inTenant(db, tenantA.organizationId, (trx) => insertsForTenantB[table](trx, tenantB)),
+          inTenant(writer, tenantA.organizationId, (trx) => insertsForTenantB[table](trx, tenantB)),
         ).rejects.toMatchObject({
           code: '42501',
           // The message names the table whose policy refused the row, so

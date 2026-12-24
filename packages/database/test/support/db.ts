@@ -24,6 +24,19 @@ export function createRelayDb(maxConnections?: number): Kysely<DB> {
   return createTestDb(testDatabaseUrls.relay, maxConnections);
 }
 
+/**
+ * Connects as `ledger_anchor`, the anchor worker. It reads every tenant, but it
+ * writes only for the tenant set with `inTenant`.
+ */
+export function createAnchorDb(maxConnections?: number): Kysely<DB> {
+  return createTestDb(testDatabaseUrls.anchor, maxConnections);
+}
+
+/** Connects as `ledger_verifier`, which reads every tenant and writes nothing. */
+export function createVerifierDb(maxConnections?: number): Kysely<DB> {
+  return createTestDb(testDatabaseUrls.verifier, maxConnections);
+}
+
 /** Connects as `ledger_migrator`, the table owner. It bypasses RLS and has all privileges. */
 export function createMigratorDb(maxConnections?: number): Kysely<DB> {
   return createTestDb(testDatabaseUrls.migrator, maxConnections);
