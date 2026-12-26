@@ -56,6 +56,14 @@ describe('AnchorHeader', () => {
     );
   });
 
+  it('refuses a root that its hash algorithm cannot have made', () => {
+    const root = new Uint8Array(48);
+
+    expect(() => AnchorHeader.create({ ...next, root }, algorithms)).toThrow(
+      InvalidAnchorHeaderError,
+    );
+  });
+
   it('refuses an empty range', () => {
     expect(() => AnchorHeader.create({ ...next, toSeq: first.toSeq }, algorithms)).toThrow(
       InvalidAnchorHeaderError,

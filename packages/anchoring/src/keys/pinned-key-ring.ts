@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import type { AlgorithmRegistry } from '../crypto/algorithm-registry.js';
 import { InvalidPinnedKeysError } from '../errors/invalid-pinned-keys.error.js';
-import { readMembers } from './json-members.js';
+import { hasExactMembers } from '../canonical/json-members.js';
 import { PinnedKey } from './pinned-key.vo.js';
 
 const FILE_VERSION = 1;
@@ -28,7 +28,10 @@ export class PinnedKeyRing {
     } catch (error) {
       throw new InvalidPinnedKeysError('The key file is not valid JSON', { cause: error });
     }
-    const { version, keys } = readMembers(document, ['version', 'keys'], 'The key file');
+    if (!hasExactMembers(document, ['version', 'keys'])) {
+      throw new InvalidPinnedKeysError('The key file must have exactly: version, keys');
+    }
+    const { version, keys } = document;
     if (version !== FILE_VERSION || !Array.isArray(keys) || keys.length === 0) {
       throw new InvalidPinnedKeysError(`The key file must be version ${FILE_VERSION} with keys`);
     }

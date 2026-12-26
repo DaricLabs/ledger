@@ -1,0 +1,29 @@
+{
+  "name": "@ledger/anchor-signer",
+  "version": "0.0.0",
+  "description": "Daric Platform: Ledger Anchor Signer",
+  "author": "DaricLabs",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node --env-file-if-exists=.env dist/main.js",
+    "start:prod": "node dist/main.js",
+    "keygen": "node dist/keygen.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:integration": "vitest run --config ./vitest.config.integration.ts",
+    "test:e2e": "vitest run --config ./vitest.config.e2e.ts"
+  },
+  "dependencies": {
+    "@ledger/anchoring": "workspace:*",
+    "@ledger/domain": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
