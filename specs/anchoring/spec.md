@@ -15,7 +15,7 @@ The signing key lives outside the database. Someone who can only write to the da
 
 These cannot be found from the database alone:
 
-- removing the newest anchors (with or without their entries), or showing different histories to different readers (a fork). Copies of the anchors kept outside are what detect this.
+- removing the newest anchors (with or without their entries), or showing different histories to different readers (a fork). Copies of the anchors kept outside are what detect this. The anchor worker would then sign the entries that are left, as they are now, so a rewritten history can carry valid signatures.
 - changing entries that are not anchored yet
 - changing tables that are not hashed, such as `balances` and `transactions`
 

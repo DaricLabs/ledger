@@ -1,6 +1,6 @@
 import { ALGORITHM_NAME_PATTERN, isUtcTimestamp, KEY_ID_PATTERN } from '../canonical/formats.js';
 import { InvalidPinnedKeysError } from '../errors/invalid-pinned-keys.error.js';
-import { readMembers } from './json-members.js';
+import { hasExactMembers } from '../canonical/json-members.js';
 
 export type PinnedKeyStatus = 'ACTIVE' | 'NOT_YET_VALID' | 'EXPIRED' | 'REVOKED';
 
@@ -13,17 +13,27 @@ interface IPinnedKeyFields {
   readonly revokedAt: string | null;
 }
 
+const MEMBERS = [
+  'keyId',
+  'algorithm',
+  'publicKey',
+  'validFrom',
+  'validUntil',
+  'revokedAt',
+] as const;
+
 /** One public key that readers trust, and when it was allowed to sign. */
 export class PinnedKey {
   private constructor(private readonly fields: IPinnedKeyFields) {}
 
   /** @throws {InvalidPinnedKeysError} If the entry of the key file is malformed. */
   static reconstitute(entry: unknown): PinnedKey {
-    const { keyId, algorithm, publicKey, validFrom, validUntil, revokedAt } = readMembers(
-      entry,
-      ['keyId', 'algorithm', 'publicKey', 'validFrom', 'validUntil', 'revokedAt'],
-      'A pinned key',
-    );
+    // An unknown member is an error: a misspelt `revokedAt` that is silently
+    // ignored would keep a stolen key trusted.
+    if (!hasExactMembers(entry, MEMBERS)) {
+      throw new InvalidPinnedKeysError(`A pinned key must have exactly: ${MEMBERS.join(', ')}`);
+    }
+    const { keyId, algorithm, publicKey, validFrom, validUntil, revokedAt } = entry;
     if (typeof keyId !== 'string' || !KEY_ID_PATTERN.test(keyId)) {
       throw new InvalidPinnedKeysError('A pinned key has a wrong keyId');
     }

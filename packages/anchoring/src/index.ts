@@ -26,6 +26,7 @@ export { AnchoringError } from './errors/anchoring.error.js';
 export { BrokenAnchorChainError } from './errors/broken-anchor-chain.error.js';
 export { CanonicalizationError } from './errors/canonicalization.error.js';
 export { EmptyMerkleTreeError } from './errors/empty-merkle-tree.error.js';
+export { InvalidSignerMessageError } from './errors/invalid-signer-message.error.js';
 export { InvalidAnchorHeaderError } from './errors/invalid-anchor-header.error.js';
 export { InvalidPinnedKeysError } from './errors/invalid-pinned-keys.error.js';
 export { InvalidSigningKeyError } from './errors/invalid-signing-key.error.js';
@@ -34,3 +35,12 @@ export { UnsupportedAlgorithmError } from './errors/unsupported-algorithm.error.
 export { PinnedKey, type PinnedKeyStatus } from './keys/pinned-key.vo.js';
 export { PinnedKeyRing } from './keys/pinned-key-ring.js';
 export { merkleRoot } from './merkle/merkle-tree.js';
+export {
+  encodeSignAnchorRequest,
+  encodeSignedAnchor,
+  MAX_SIGNER_MESSAGE_BYTES,
+  parseSignAnchorRequest,
+  parseSignedAnchor,
+  SIGN_ANCHOR_PATH,
+  type ISignAnchorRequest,
+} from './protocol/signer-messages.js';

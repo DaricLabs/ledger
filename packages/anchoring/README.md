@@ -11,6 +11,7 @@ The rules live in [`specs/anchoring/spec.md`](../../specs/anchoring/spec.md). Ch
 | `anchor`    | the anchor header, its chain rules, the signature check         |
 | `crypto`    | hasher, signer and verifier ports with SHA-256 and ML-DSA-65    |
 | `keys`      | the pinned public key file                                      |
+| `protocol`  | the messages between the anchor worker and the signer           |
 | `testing`   | second algorithms and helpers for tests, never built into dist  |
 
 ## Rules

@@ -1,5 +1,4 @@
 import type { ISigner } from '../crypto/ports/signer.port.js';
-import { Sha256Hasher } from '../crypto/adapters/sha256-hasher.adapter.js';
 import { merkleRoot } from '../merkle/merkle-tree.js';
 import {
   generateEd25519Key,
@@ -28,7 +27,7 @@ async function anchor(
       organizationId: '01930000-0000-7000-8000-000000000001',
       ledgerId: '01930000-0000-7000-8000-000000000002',
       toSeq,
-      root: merkleRoot([Uint8Array.of(Number(toSeq))], new Sha256Hasher()),
+      root: merkleRoot([Uint8Array.of(Number(toSeq))], algorithms.hasher(hashAlgorithm)),
       hashAlgorithm,
       signatureAlgorithm: signer.algorithm,
       keyId: signer.keyId,

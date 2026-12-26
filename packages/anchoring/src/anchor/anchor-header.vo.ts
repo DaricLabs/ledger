@@ -76,6 +76,11 @@ export class AnchorHeader {
       root: input.root,
     });
     header.assertContinues(previous, algorithms);
+    // A root of another length was not made with this hash algorithm, and
+    // nothing could ever verify it.
+    if (input.root.length !== header.digest(algorithms).length) {
+      throw new InvalidAnchorHeaderError('Invalid anchor header field: root');
+    }
     return header;
   }
 
