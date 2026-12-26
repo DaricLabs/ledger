@@ -55,7 +55,9 @@ async function handle(
     sendError(response, 405, 'INVALID_REQUEST', 'Use POST', { allow: 'POST' });
     return;
   }
-  if (request.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+  // Media types are case-insensitive (RFC 9110, 8.3.1).
+  const mediaType = request.headers['content-type']?.split(';')[0].trim().toLowerCase();
+  if (mediaType !== 'application/json') {
     sendError(response, 415, 'INVALID_REQUEST', 'Send application/json');
     return;
   }

@@ -101,6 +101,12 @@ describe('anchor signer (e2e)', () => {
     expect(() => second.header.assertContinues(first.header, algorithms)).not.toThrow();
   });
 
+  it('reads the media type in any case, with parameters', async () => {
+    const headers = { 'content-type': 'Application/JSON; charset=utf-8' };
+
+    await expect(call({ headers })).resolves.toMatchObject({ status: 200 });
+  });
+
   it('writes an audit line for a signature, without any secret', async () => {
     logLines.length = 0;
 

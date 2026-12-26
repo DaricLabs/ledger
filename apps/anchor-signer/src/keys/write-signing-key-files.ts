@@ -1,4 +1,4 @@
-import { rm, writeFile } from 'node:fs/promises';
+import { open, rm } from 'node:fs/promises';
 import { generateSigningKey } from './generate-signing-key.js';
 
 export interface ISigningKeyFiles {
@@ -17,11 +17,25 @@ export async function writeSigningKeyFiles(options: ISigningKeyFiles): Promise<v
   const { keyId, validFrom, privateKeyFile, pinnedKeysFile } = options;
   const { privateKeyPem, pinnedKeyFile } = await generateSigningKey(keyId, validFrom);
 
-  await writeFile(privateKeyFile, privateKeyPem, { mode: 0o600, flag: 'wx' });
+  const created: string[] = [];
+  // `wx` fails on an existing file, so a path is noted only when this call made it.
+  const createFile = async (path: string, content: string, mode?: number): Promise<void> => {
+    const file = await open(path, 'wx', mode);
+    created.push(path);
+    try {
+      await file.writeFile(content);
+    } finally {
+      await file.close();
+    }
+  };
+
   try {
-    await writeFile(pinnedKeysFile, pinnedKeyFile, { flag: 'wx' });
+    await createFile(privateKeyFile, privateKeyPem, 0o600);
+    await createFile(pinnedKeysFile, pinnedKeyFile);
   } catch (error) {
-    await rm(privateKeyFile); // made just now and never used
+    // Also a half-written file. Made just now and never used, so safe to remove;
+    // a failed removal must not hide the error that matters.
+    await Promise.allSettled(created.map((path) => rm(path)));
     throw error;
   }
 }

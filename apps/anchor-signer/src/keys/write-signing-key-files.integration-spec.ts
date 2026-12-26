@@ -21,10 +21,17 @@ describe('writeSigningKeyFiles', () => {
     pinnedKeysFile: join(directory, 'pinned-keys.json'),
   });
 
-  it('writes a private key that only its owner can read, and the key file', async () => {
+  // Windows has no such permission bits.
+  it.skipIf(process.platform === 'win32')('lets only the owner read the private key', async () => {
     await writeSigningKeyFiles(options());
 
     expect((await stat(options().privateKeyFile)).mode & 0o777).toBe(0o600);
+  });
+
+  it('writes the private key and the key file', async () => {
+    await writeSigningKeyFiles(options());
+
+    expect(await readFile(options().privateKeyFile, 'utf8')).toContain('PRIVATE KEY');
     expect(await readFile(options().pinnedKeysFile, 'utf8')).toContain('anchor-test-1');
   });
 
