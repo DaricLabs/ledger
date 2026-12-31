@@ -8,6 +8,7 @@ import type {
   SweepLedgersUseCase,
 } from '../../application/use-cases/sweep-ledgers.use-case.js';
 import { AnchorNotStoredError } from '../../domain/errors/anchor-not-stored.error.js';
+import { SignedAnchorRejectedError } from '../../domain/errors/signed-anchor-rejected.error.js';
 import { AnchorWorkerPoller } from './anchor-worker.poller.js';
 
 /** A leadership that a test can end, as the lock connection failing would. */
@@ -139,6 +140,11 @@ describe('AnchorWorkerPoller', () => {
               reason: 'internal',
               error: new AnchorNotStoredError('cd', { cause: new Error('database') }),
             },
+            {
+              ...failure,
+              reason: 'signer',
+              error: new SignedAnchorRejectedError('The signer changed root', 'ef'),
+            },
           ],
           longestWaitMs: 40,
         }),
@@ -151,13 +157,13 @@ describe('AnchorWorkerPoller', () => {
     await vi.waitFor(() => expect(metrics.sweepCompleted).toHaveBeenCalled());
 
     expect(metrics.anchorStored).toHaveBeenCalledExactlyOnceWith(5);
-    expect(metrics.signatureNotStored).toHaveBeenCalledTimes(2);
-    expect(metrics.ledgerFailed.mock.calls).toEqual([['blocked'], ['internal']]);
+    expect(metrics.signatureNotStored).toHaveBeenCalledTimes(3);
+    expect(metrics.ledgerFailed.mock.calls).toEqual([['blocked'], ['internal'], ['signer']]);
     expect(metrics.sweepCompleted).toHaveBeenCalledWith(
       expect.objectContaining({ longestWaitMs: 900, blockedLedgers: 2 }),
     );
-    // The superseded signature, the blocked ledger and the anchor that was not stored.
-    expect(errorLog).toHaveBeenCalledTimes(3);
+    // The blocked ledger, and one line for each signature that was not stored.
+    expect(errorLog).toHaveBeenCalledTimes(4);
   });
 
   it('says that signing works again only once something was signed', async () => {

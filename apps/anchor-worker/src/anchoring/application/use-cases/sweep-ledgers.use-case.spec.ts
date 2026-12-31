@@ -1,5 +1,7 @@
 import { FailedLedgers } from '../../domain/entities/failed-ledgers.entity.js';
+import { AnchorNotStoredError } from '../../domain/errors/anchor-not-stored.error.js';
 import { PreviousAnchorUntrustedError } from '../../domain/errors/previous-anchor-untrusted.error.js';
+import { SignedAnchorRejectedError } from '../../domain/errors/signed-anchor-rejected.error.js';
 import { SignerUnavailableError } from '../../domain/errors/signer-unavailable.error.js';
 import type { IUnanchoredLedger } from '../../domain/types/unanchored-ledger.type.js';
 import type { IAnchorRepository } from '../ports/anchor-repository.port.js';
@@ -260,6 +262,22 @@ describe('SweepLedgersUseCase', () => {
 
     expect(page.failures).toEqual([]);
     expect(failed.has('a')).toBe(false);
+  });
+
+  it.each([
+    new AnchorNotStoredError('ab', { cause: new Error('database gone') }),
+    new SignedAnchorRejectedError('The signer changed root', 'ab'),
+  ])('still reports $name during an abort, because a signature exists', async (error) => {
+    ledgers(ledger('a'));
+    const abort = new AbortController();
+    execute.mockImplementation(async () => {
+      abort.abort();
+      throw error;
+    });
+
+    const [page] = await run(createSweep(), new AbortController().signal, abort.signal);
+
+    expect(page.failures).toMatchObject([{ ledgerId: 'a', error }]);
   });
 
   it('lets an error of the ledger query through', async () => {
