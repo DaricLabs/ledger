@@ -5,6 +5,11 @@ import { EmptyMerkleTreeError } from '../errors/empty-merkle-tree.error.js';
 const LEAF_PREFIX = Uint8Array.of(0x00);
 const NODE_PREFIX = Uint8Array.of(0x01);
 
+/** The hash of one record in the tree. */
+export function merkleLeaf(record: Uint8Array, hasher: IHasher): Uint8Array {
+  return hasher.hash(LEAF_PREFIX, record);
+}
+
 /**
  * The Merkle tree hash of RFC 6962, section 2.1: one digest that changes if any
  * record changes, is added, is removed or moves.
@@ -12,10 +17,23 @@ const NODE_PREFIX = Uint8Array.of(0x01);
  * @throws {EmptyMerkleTreeError} If there are no records.
  */
 export function merkleRoot(records: readonly Uint8Array[], hasher: IHasher): Uint8Array {
-  if (records.length === 0) {
+  return merkleRootOfLeaves(
+    records.map((record) => merkleLeaf(record, hasher)),
+    hasher,
+  );
+}
+
+/**
+ * The same root, from the `merkleLeaf` hashes of the records in order. A caller
+ * that reads records in parts keeps only these, not the records.
+ *
+ * @throws {EmptyMerkleTreeError} If there are no leaves.
+ */
+export function merkleRootOfLeaves(leaves: readonly Uint8Array[], hasher: IHasher): Uint8Array {
+  if (leaves.length === 0) {
     throw new EmptyMerkleTreeError('A Merkle tree needs at least one record');
   }
-  let level = records.map((record) => hasher.hash(LEAF_PREFIX, record));
+  let level = leaves;
   // Pairing neighbors level by level, and lifting a lone last hash unchanged,
   // builds the same tree as the recursive definition of the RFC.
   while (level.length > 1) {
