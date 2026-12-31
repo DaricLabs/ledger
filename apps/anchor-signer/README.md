@@ -61,7 +61,7 @@ The signer reads its files once, so every change below needs a restart.
 To rotate:
 
 1. Make a new key with `keygen` into new files.
-2. Add its entry to the pinned key file that every reader uses.
+2. Add its entry to the pinned key file that every reader uses, and restart the readers that read it once, such as the anchor worker.
 3. Start the signer with the new key.
 4. Set `validUntil` on the old entry to a time **after** its last signature, then destroy the old private key. Never remove the entry: its anchors still need it.
 

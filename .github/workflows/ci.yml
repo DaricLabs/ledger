@@ -74,6 +74,10 @@ jobs:
         # The glob also covers packages that will be added later.
         run: pnpm --filter "./packages/*" build
 
+      - name: Build the anchor signer
+        # The E2E test of the anchor worker runs it as a separate process.
+        run: pnpm --filter @ledger/anchor-signer build
+
       - name: Run migrations
         run: pnpm --filter @ledger/database migrate
 

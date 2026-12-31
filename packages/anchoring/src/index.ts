@@ -34,7 +34,7 @@ export { SignerSelfTestError } from './errors/signer-self-test.error.js';
 export { UnsupportedAlgorithmError } from './errors/unsupported-algorithm.error.js';
 export { PinnedKey, type PinnedKeyStatus } from './keys/pinned-key.vo.js';
 export { PinnedKeyRing } from './keys/pinned-key-ring.js';
-export { merkleRoot } from './merkle/merkle-tree.js';
+export { merkleLeaf, merkleRoot, merkleRootOfLeaves } from './merkle/merkle-tree.js';
 export {
   encodeSignAnchorRequest,
   encodeSignedAnchor,

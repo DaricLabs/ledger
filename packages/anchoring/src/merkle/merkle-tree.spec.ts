@@ -1,7 +1,7 @@
 import { Sha256Hasher } from '../crypto/adapters/sha256-hasher.adapter.js';
 import { EmptyMerkleTreeError } from '../errors/empty-merkle-tree.error.js';
 import { fromHex, readVector, toHex } from '../testing/vectors.js';
-import { merkleRoot } from './merkle-tree.js';
+import { merkleLeaf, merkleRoot, merkleRootOfLeaves } from './merkle-tree.js';
 
 const { recordsHex, rootsSha256ByCount } = readVector<{
   recordsHex: string[];
@@ -53,5 +53,20 @@ describe('merkleRoot', () => {
 
   it('refuses an empty tree', () => {
     expect(() => merkleRoot([], hasher)).toThrow(EmptyMerkleTreeError);
+  });
+});
+
+describe('merkleRootOfLeaves', () => {
+  it.each(rootsSha256ByCount.map((root, index) => ({ count: index + 1, root })))(
+    'gives the root of $count records from their leaf hashes',
+    ({ count, root }) => {
+      const leaves = recordsHex.slice(0, count).map((hex) => merkleLeaf(fromHex(hex), hasher));
+
+      expect(toHex(merkleRootOfLeaves(leaves, hasher))).toBe(root);
+    },
+  );
+
+  it('refuses an empty list', () => {
+    expect(() => merkleRootOfLeaves([], hasher)).toThrow(EmptyMerkleTreeError);
   });
 });
