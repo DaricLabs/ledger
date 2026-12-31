@@ -38,11 +38,12 @@ describe('PrometheusWorkerMetrics', () => {
   });
 
   it('does not keep an old view of the ledgers after the leadership', async () => {
-    metrics.sweepCompleted({ durationMs: 1, longestWaitMs: 2_000, blockedLedgers: 3 });
+    metrics.sweepCompleted({ durationMs: 1_500, longestWaitMs: 2_000, blockedLedgers: 3 });
 
     metrics.leadershipEnded('lost');
 
     const text = await registry.metrics();
+    expect(text).toContain('anchor_worker_last_sweep_duration_seconds 0');
     expect(text).toContain('anchor_worker_blocked_ledgers 0');
     expect(text).toContain('anchor_worker_oldest_unanchored_entry_age_seconds 0');
     expect(text).toContain('anchor_worker_leadership_changes_total{change="lost"} 1');

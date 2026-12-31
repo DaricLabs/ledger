@@ -192,11 +192,16 @@ describe('AnchorLedgerUseCase', () => {
       async (r) => ({ ...(await signAsAsked(key, r)), signature: new Uint8Array(3309) }),
     ],
   ])('stores nothing when the signer answers with %s', async (_name, answer) => {
-    sign.mockImplementation(answer);
+    let answered: ISignedAnchor | undefined;
+    sign.mockImplementation(async (request) => (answered = await answer(request)));
 
-    await expect(createUseCase().execute(ledger, signal)).rejects.toThrow(
-      SignedAnchorRejectedError,
-    );
+    const run = createUseCase().execute(ledger, signal);
+
+    await expect(run).rejects.toThrow(SignedAnchorRejectedError);
+    // The signer logged this signature, so the worker must be able to name it.
+    await expect(run).rejects.toMatchObject({
+      digest: Buffer.from(answered!.header.digest(algorithms)).toString('hex'),
+    });
     expect(save).not.toHaveBeenCalled();
   });
 

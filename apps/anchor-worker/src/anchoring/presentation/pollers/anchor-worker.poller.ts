@@ -16,7 +16,7 @@ import {
   SweepLedgersUseCase,
   type ISweepPage,
 } from '../../application/use-cases/sweep-ledgers.use-case.js';
-import { AnchorNotStoredError } from '../../domain/errors/anchor-not-stored.error.js';
+import { UnstoredSignatureError } from '../../domain/errors/unstored-signature.error.js';
 
 /**
  * Drives the worker: for the life of the process it sweeps over the ledgers
@@ -32,7 +32,9 @@ import { AnchorNotStoredError } from '../../domain/errors/anchor-not-stored.erro
  * ledgers is logged and tried again, so the loop never dies from an error.
  *
  * A blocked ledger is logged at error level. That line is the alert, together
- * with the `anchor_worker_blocked_ledgers` metric.
+ * with the `anchor_worker_blocked_ledgers` metric. A signature that was not
+ * stored is logged at error level too, so that a quieter `LOG_LEVEL` keeps the
+ * line that explains the signer's audit log.
  *
  * On shutdown no further ledger is started and the ones in progress may finish.
  * After `ANCHOR_SHUTDOWN_GRACE_MS` their calls to the signer are aborted: their
@@ -49,8 +51,11 @@ export class AnchorWorkerPoller implements OnApplicationBootstrap, BeforeApplica
   private readonly intervalMs: number;
   private readonly shutdownGraceMs: number;
   private readonly leaderRetryMs: number;
-  /** Whether the last sweep stopped signing, so that an outage is reported once. */
-  private suspended = false;
+  /**
+   * Set when a sweep stops signing, until one signs again. A sweep that only
+   * skips the failed ledgers proves no recovery.
+   */
+  private signingFailing = false;
   private loop: Promise<void> | undefined;
 
   constructor(
@@ -153,7 +158,7 @@ export class AnchorWorkerPoller implements OnApplicationBootstrap, BeforeApplica
       const lost = leadership.lost.aborted;
       await leadership.release();
       this.sweepLedgers.reset();
-      this.suspended = false;
+      this.signingFailing = false;
       this.metrics.leadershipEnded(lost ? 'lost' : 'stopped');
       if (lost) {
         this.logger.warn(
@@ -175,6 +180,7 @@ export class AnchorWorkerPoller implements OnApplicationBootstrap, BeforeApplica
     const startedAt = performance.now();
     let longestWaitMs = 0;
     let backlog = false;
+    let signed = false;
     let suspended = false;
     try {
       for await (const page of this.sweepLedgers.execute(term, abort)) {
@@ -182,6 +188,7 @@ export class AnchorWorkerPoller implements OnApplicationBootstrap, BeforeApplica
         this.report(page);
         longestWaitMs = Math.max(longestWaitMs, page.longestWaitMs);
         backlog ||= page.backlog;
+        signed ||= page.signed.length > 0;
         suspended ||= page.suspended;
       }
     } catch (error) {
@@ -198,12 +205,13 @@ export class AnchorWorkerPoller implements OnApplicationBootstrap, BeforeApplica
       longestWaitMs,
       blockedLedgers: this.sweepLedgers.blockedLedgers,
     });
-    if (suspended && !this.suspended) {
+    if (suspended && !this.signingFailing) {
+      this.signingFailing = true;
       this.logger.error('Signing is failing again and again, check the signer and the database');
-    } else if (!suspended && this.suspended) {
+    } else if (!suspended && signed && this.signingFailing) {
+      this.signingFailing = false;
       this.logger.log('Signing is no longer failing');
     }
-    this.suspended = suspended;
     return backlog && !suspended;
   }
 
@@ -215,20 +223,21 @@ export class AnchorWorkerPoller implements OnApplicationBootstrap, BeforeApplica
         this.logger.debug(fields, 'Anchor stored');
       } else {
         this.metrics.signatureNotStored();
-        this.logger.warn(fields, 'Signed, but another writer had already anchored these entries');
+        this.logger.error(fields, 'Signed, but another writer had already anchored these entries');
       }
     }
 
     for (const { error, ...failure } of failures) {
       this.metrics.ledgerFailed(failure.reason);
-      if (error instanceof AnchorNotStoredError) {
+      const unstored = error instanceof UnstoredSignatureError;
+      if (unstored) {
         this.metrics.signatureNotStored();
       }
       const fields = { err: error, ...failure };
       if (failure.reason === 'blocked') {
         this.logger.error(fields, 'Ledger is blocked: it is not anchored until this is fixed');
       } else {
-        this.logger.warn(fields, 'Anchoring failed, will retry');
+        this.logger[unstored ? 'error' : 'warn'](fields, 'Anchoring failed, will retry');
       }
     }
   }

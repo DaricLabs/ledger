@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { FailedLedgers } from '../../domain/entities/failed-ledgers.entity.js';
-import { AnchorNotStoredError } from '../../domain/errors/anchor-not-stored.error.js';
+import { UnstoredSignatureError } from '../../domain/errors/unstored-signature.error.js';
 import { isAnchorDue, type IBatchSettings } from '../../domain/policies/anchor-due.policy.js';
 import {
   classifyFailure,
@@ -90,6 +90,8 @@ export class SweepLedgersUseCase {
     const stillFailing = new Set<string>();
     let cursor: ILedgerRef | null = null;
     let failuresInARow = 0;
+    // Stays set for the whole sweep: a ledger that was already in progress may still succeed.
+    let suspended = false;
 
     do {
       const found: IUnanchoredPage = await this.repository.findUnanchored(
@@ -114,7 +116,7 @@ export class SweepLedgersUseCase {
 
       let position = 0;
       const work = async (): Promise<void> => {
-        while (position < due.length && !stop.aborted && failuresInARow < MAX_FAILURES_IN_A_ROW) {
+        while (position < due.length && !stop.aborted && !suspended) {
           const ledger = due[position++];
           const { organizationId, ledgerId } = ledger;
           try {
@@ -128,12 +130,13 @@ export class SweepLedgersUseCase {
           } catch (error) {
             // An abort that the app asked for says nothing about the ledger or the signer.
             // A signature that was made and not stored is still reported.
-            if (abort.aborted && !(error instanceof AnchorNotStoredError)) {
+            if (abort.aborted && !(error instanceof UnstoredSignatureError)) {
               return;
             }
             const reason = classifyFailure(error);
             // A blocked ledger was answered, so the signer and the database work.
             failuresInARow = reason === 'blocked' ? 0 : failuresInARow + 1;
+            suspended ||= failuresInARow >= MAX_FAILURES_IN_A_ROW;
             const attempt = this.failed.record(ledgerId, reason);
             stillFailing.add(ledgerId);
             failures.push({ organizationId, ledgerId, reason, error, ...attempt });
@@ -142,7 +145,6 @@ export class SweepLedgersUseCase {
       };
       await Promise.all(Array.from({ length: this.settings.concurrency }, () => work()));
 
-      const suspended = failuresInARow >= MAX_FAILURES_IN_A_ROW;
       yield { signed, failures, longestWaitMs, backlog, suspended };
       cursor = found.next;
     } while (cursor !== null && !stop.aborted);

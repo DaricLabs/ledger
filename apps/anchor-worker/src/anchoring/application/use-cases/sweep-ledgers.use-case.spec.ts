@@ -156,6 +156,25 @@ describe('SweepLedgersUseCase', () => {
     expect(pages[1].longestWaitMs).toBe(9_000);
   });
 
+  it('stays suspended when a ledger in progress succeeds after the failures', async () => {
+    const next = { organizationId: 'org', ledgerId: 'd' };
+    findUnanchored
+      .mockResolvedValueOnce({ ledgers: ['a', 'b', 'c', 'd'].map((id) => ledger(id)), next })
+      .mockResolvedValueOnce({ ledgers: [ledger('e')], next: null });
+    execute.mockImplementation(async ({ ledgerId }) => {
+      if (ledgerId !== 'd') {
+        throw new SignerUnavailableError('down');
+      }
+      await new Promise((resolve) => setImmediate(resolve)); // answers after the failures
+      return anchored();
+    });
+
+    const pages = await run(createSweep({ concurrency: 4 }));
+
+    expect(attempted()).toEqual(['a', 'b', 'c', 'd']);
+    expect(pages.map((page) => page.suspended)).toEqual([true, true]);
+  });
+
   it('moves past the failed ledgers in the next sweep, so they starve no one', async () => {
     ledgers(...['a', 'b', 'c', 'd'].map((id) => ledger(id)));
     execute.mockImplementation(async ({ ledgerId }) => {

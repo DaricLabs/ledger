@@ -109,6 +109,7 @@ export class PrometheusWorkerMetrics implements IWorkerMetrics {
   leadershipEnded(reason: 'lost' | 'stopped'): void {
     this.leader.set(0);
     // A standby does not look at the ledgers, so it must not keep reporting an old view.
+    this.sweepDuration.set(0);
     this.blocked.set(0);
     this.oldestAge.set(0);
     if (reason === 'lost') {

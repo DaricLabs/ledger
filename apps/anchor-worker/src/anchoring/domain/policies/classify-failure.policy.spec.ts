@@ -18,7 +18,7 @@ describe('classifyFailure', () => {
     expect(classifyFailure(error)).toBe('blocked');
   });
 
-  it.each([new SignerUnavailableError('down'), new SignedAnchorRejectedError('wrong key')])(
+  it.each([new SignerUnavailableError('down'), new SignedAnchorRejectedError('wrong key', 'ab')])(
     'blames the signer for $name',
     (error) => {
       expect(classifyFailure(error)).toBe('signer');

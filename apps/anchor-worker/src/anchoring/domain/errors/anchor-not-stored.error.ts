@@ -1,16 +1,10 @@
-import { DomainError } from '@ledger/domain';
+import { UnstoredSignatureError } from './unstored-signature.error.js';
 
-/**
- * A signature was made and could not be saved. The signer has a record of it,
- * so the digest is kept here to explain that record.
- */
-export class AnchorNotStoredError extends DomainError {
+/** A signed anchor passed every check and saving it failed. */
+export class AnchorNotStoredError extends UnstoredSignatureError {
   readonly code = 'ANCHOR_NOT_STORED';
 
-  constructor(
-    readonly digest: string,
-    options: ErrorOptions,
-  ) {
-    super(`A signed anchor could not be stored, digest ${digest}`, options);
+  constructor(digest: string, options: ErrorOptions) {
+    super('A signed anchor could not be stored', digest, options);
   }
 }

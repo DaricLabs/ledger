@@ -156,7 +156,36 @@ describe('AnchorWorkerPoller', () => {
     expect(metrics.sweepCompleted).toHaveBeenCalledWith(
       expect.objectContaining({ longestWaitMs: 900, blockedLedgers: 2 }),
     );
-    expect(errorLog).toHaveBeenCalledTimes(1); // the blocked ledger
+    // The superseded signature, the blocked ledger and the anchor that was not stored.
+    expect(errorLog).toHaveBeenCalledTimes(3);
+  });
+
+  it('says that signing works again only once something was signed', async () => {
+    const signed = {
+      organizationId: 'org',
+      ledgerId: 'ledger',
+      status: 'anchored',
+      fromSeq: 1n,
+      toSeq: 1n,
+      digest: 'ab',
+    } as const;
+    const logLog = vi.spyOn(Logger.prototype, 'log');
+    const recoveries = () =>
+      logLog.mock.calls.filter(([message]) => message === 'Signing is no longer failing').length;
+    let afterIdleSweep: number | undefined;
+    execute
+      .mockImplementationOnce(() => pagesOf(page({ suspended: true })))
+      .mockImplementationOnce(() => pagesOf(page())) // every failed ledger is still waiting
+      .mockImplementationOnce(() => {
+        afterIdleSweep = recoveries();
+        return pagesOf(page({ signed: [signed] }));
+      });
+    const worker = createPoller(10);
+
+    worker.onApplicationBootstrap();
+    await vi.waitFor(() => expect(recoveries()).toBe(1));
+
+    expect(afterIdleSweep).toBe(0);
   });
 
   it('keeps going after a sweep that cannot read the ledgers', async () => {

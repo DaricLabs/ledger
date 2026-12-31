@@ -63,6 +63,6 @@ To rotate:
 1. Make a new key with `keygen` into new files.
 2. Add its entry to the pinned key file that every reader uses, and restart the readers that read it once, such as the anchor worker.
 3. Start the signer with the new key.
-4. Set `validUntil` on the old entry to a time **after** its last signature, then destroy the old private key. Never remove the entry: its anchors still need it.
+4. Set `validUntil` on the old entry to a time **after** its last signature, and restart the signer and those readers again, or they keep accepting the old key without that limit. Then destroy the old private key. Never remove the entry: its anchors still need it.
 
 To revoke a leaked key, set `revokedAt` on its entry. The signer then refuses to continue any chain whose newest anchor that key signed. There is no recovery procedure for those chains yet.

@@ -61,7 +61,7 @@ export class AnchorLedgerUseCase {
    * @param signal Stops the work before anything is stored.
    * @throws {AnchorBlockedError | AnchoringError} If the ledger needs a person.
    * @throws {SignerUnavailableError}
-   * @throws {SignedAnchorRejectedError}
+   * @throws {SignedAnchorRejectedError} If the signed answer is not what was asked for.
    * @throws {AnchorNotStoredError} If the anchor was signed and saving it failed.
    */
   async execute(ledger: IUnanchoredLedger, signal: AbortSignal): Promise<AnchorResult> {

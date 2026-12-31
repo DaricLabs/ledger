@@ -36,7 +36,7 @@ A failed ledger is retried with growing delays, and does not stop the others.
 
 After 3 `signer` or `internal` failures in a row, the rest of that sweep signs nothing.
 
-A signature that was made but not stored is logged with its digest, which matches a line in the signer's audit log. A worker that dies between the two, or gives up on a slow answer, leaves an audit line with no such log.
+A signature that was made but not stored is logged at `error` level with its digest, which matches a line in the signer's audit log. Some audit lines have no such log: the worker died in between, gave up on a slow answer or could not read it, or runs with `LOG_LEVEL` `fatal` or `silent`.
 
 ## Operations
 
@@ -48,7 +48,7 @@ A signature that was made but not stored is logged with its digest, which matche
 - `anchor_worker_oldest_unanchored_entry_age_seconds` well above the maximum delay,
 - `anchor_worker_failures_total{reason="signer"}` growing.
 
-The pinned key file is read once. Restart the worker after adding or revoking a key, and before the signer starts to use a new one.
+The pinned key file is read once. Restart the worker after every change to it (a new key, `validUntil`, `revokedAt`), and before the signer starts to use a new key.
 
 ## Limits
 
